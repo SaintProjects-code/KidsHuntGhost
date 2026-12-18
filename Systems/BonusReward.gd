@@ -21,11 +21,14 @@ func _ready() -> void:
 	var layer := CanvasLayer.new()
 	layer.layer = 20   # above the battle screen (12) and other pop-ups
 	add_child(layer)
+	_scene = preload("res://Scenes/UI/LevelUpScene.gd").new()
+	layer.add_child(_scene)
 	_win = preload("res://Scenes/UI/BonusRewardWindow.gd").new()
 	_win.hide()
 	layer.add_child(_win)
 
 var _running := false
+var _scene: Control
 
 # Run every reward waiting on this player's spirits (flagged "_reward_pending"
 # when they hit 3 stars). The board calls this on the player's own turn, outside
@@ -39,12 +42,44 @@ func run_pending(player_idx: int) -> void:
 	while again:
 		again = false
 		for m in p.team + p.pc:
-			if m.get("_reward_pending", false):
-				m.erase("_reward_pending")
-				await run(player_idx, m)
+			m.erase("_reward_pending")   # (old saves: the 3-star flow is gone)
+			var n := int(m.get("_levels_pending", 0))
+			if n > 0:
+				m.erase("_levels_pending")
+				var cur: Dictionary = m
+				var top := SpiritsProgressionSystem.level_of(m)
+				for k in n:
+					cur = await _level_one(player_idx, cur, top - n + 1 + k)
 				again = true   # the team array may have changed (evolution swaps the dict)
 				break
 	_running = false
+
+# One level gained, on the owner's turn: evolve first (a stage 1 spirit evolves
+# at Lv 2, a stage 2 at Lv 3), then the GBA-style level-up box (+10 HP and +1
+# to a random stat), then the level's choice. Returns the (maybe new) spirit.
+func _level_one(player_idx: int, spirit: Dictionary, lvl: int) -> Dictionary:
+	var quick: bool = GameState.players[player_idx].is_cpu
+	var cur := spirit
+	if String(spirit.get("evolution", "")) != "" and lvl == int(spirit.get("stage", 1)) + 1:
+		var old_name := String(spirit.get("name", ""))
+		var evolved := _evolve(player_idx, spirit)
+		if not evolved.is_empty():
+			cur = evolved
+			await _scene.play_evolution(old_name, String(cur.get("name", "")), quick)
+	elif String(spirit.get("evolution", "")) == "" and lvl == 2:
+		# no evolution: the same flashy moment at Lv 2, but it stays the same spirit
+		await _scene.play_evolution(String(spirit.get("name", "")), String(spirit.get("name", "")), quick)
+	var before := {}
+	for k in ["hp", "atk", "def", "spd"]:
+		before[k] = int(cur.get(k, 0))
+	var stat: String = ["atk", "def", "spd"][randi() % 3]
+	cur[stat] = clampi(int(cur.get(stat, 1)) + 1, 1, 6)
+	cur["hp"] = int(cur.get("hp", 60)) + 10
+	cur["current_hp"] = mini(int(cur["hp"]), int(cur.get("current_hp", 0)) + 10)
+	await _scene.play_level_up(cur, lvl, before, quick)
+	_win.remote_owner = player_idx
+	await _grant_one(player_idx, cur, lvl)
+	return cur
 
 # Full flow for one spirit that just hit 3 stars. Awaits any human input.
 func run(player_idx: int, spirit: Dictionary) -> void:
@@ -57,8 +92,9 @@ func run(player_idx: int, spirit: Dictionary) -> void:
 	if has_evo:
 		_evolve(player_idx, spirit)
 
-func _grant_one(player_idx: int, spirit: Dictionary) -> void:
-	var lvl: int = int(spirit.get("_bonus_lvl", 0)) + 1
+func _grant_one(player_idx: int, spirit: Dictionary, lvl: int = -1) -> void:
+	if lvl < 0:
+		lvl = int(spirit.get("_bonus_lvl", 0)) + 1
 	spirit["_bonus_lvl"] = lvl
 	var human: bool = not GameState.players[player_idx].is_cpu
 	match lvl:
@@ -125,11 +161,11 @@ func evolve(player_idx: int, spirit: Dictionary) -> void:
 # Turn `spirit` into its evolution IN PLACE: identity (name/type/stage/sprite)
 # swaps to the evolved form, but stats, HP, abilities and bonus level all carry
 # over; only the stars reset.
-func _evolve(player_idx: int, spirit: Dictionary) -> void:
+func _evolve(player_idx: int, spirit: Dictionary) -> Dictionary:
 	var evo_name := String(spirit.get("evolution", ""))
 	var base: Dictionary = SpiritsData.get_spirit(evo_name)
 	if base.is_empty():
-		return
+		return {}
 	var evolved: Dictionary = spirit.duplicate(true)
 	evolved["name"] = evo_name
 	evolved["type"] = base["type"]
@@ -139,7 +175,6 @@ func _evolve(player_idx: int, spirit: Dictionary) -> void:
 	evolved["rarity"] = base["rarity"]
 	evolved["sprite"] = base["sprite"]
 	evolved["sprite_path"] = base["sprite_path"]
-	evolved["stars"] = 0
 	var p: PlayerData = GameState.players[player_idx]
 	var i: int = p.team.find(spirit)
 	if i != -1:
@@ -149,3 +184,4 @@ func _evolve(player_idx: int, spirit: Dictionary) -> void:
 		if j != -1:
 			p.pc[j] = evolved
 	EventBus.emit_signal("spirit_evolved", player_idx, evolved)
+	return evolved

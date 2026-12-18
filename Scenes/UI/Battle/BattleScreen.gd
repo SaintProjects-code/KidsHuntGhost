@@ -27,6 +27,7 @@ extends "res://Scenes/UI/Battle/BattleRules.gd"
 ##   hand_owner / opp_owner  player index (for hand_changed) or -1 for NPCs
 ##   human / opp_human    whether that side picks its own cards
 ##   stakes               0..1, how hard the CPU side spends cards
+##   place                3D maps: "grass" / "village" / "city" + ":name" (see BattleGround)
 ## Fights run on copies (buffs don't stick) but DAMAGE is real: HP is written
 ## back to the caller's team when the battle ends.
 
@@ -127,6 +128,7 @@ func present(setup: Dictionary) -> void:
 		var opp_col = setup.get("opp_color", null)
 		if opp_col == null and not setup.get("foe_trainer", []).is_empty():
 			opp_col = ArenaScript.NPC_COLOR
+		_arena.set_place(String(setup.get("place", "grass")))
 		_arena.begin([color, opp_col], [_team_name_lbl.text, _pvp_names[1] if _pvp_names.size() == 2 else ""])
 	_build_cards()
 	_refresh()
@@ -170,17 +172,17 @@ func _fill_hand(box: HBoxContainer, hand: Array, interactive: bool, mine: bool) 
 	if not interactive:
 		# the other side's cards stay face-down
 		for i in tactics.size():
-			box.add_child(CardView.new("", Vector2(28, 38) if not mine else HAND_CARD))
+			box.add_child(CardView.new("", ARENA_CARD if _use_arena else (HAND_CARD if mine else Vector2(28, 38))))
 		return
 	var on_phone := Remote.has_phone(_hand_owner if mine else _opp_owner)
 	for key in tactics:
-		var cv := CardView.new(key, HAND_CARD)
+		var cv := CardView.new(key, ARENA_CARD if _use_arena else HAND_CARD)
 		cv.face_down = on_phone   # the phone shows this hand; the TV doesn't
 		cv.armed = (_armed if mine else _opp_armed) == key
 		cv.disabled = _over
 		cv.pressed.connect(_arm.bind(key, mine))
 		box.add_child(cv)
-	if tactics.is_empty() and mine:
+	if tactics.is_empty() and mine and not _use_arena:
 		var none := UIKit.label("no tactic cards", 11)
 		none.modulate = Color(1, 1, 1, 0.5)
 		box.add_child(none)
@@ -191,7 +193,7 @@ func _fill_hand(box: HBoxContainer, hand: Array, interactive: bool, mine: bool) 
 #   • the attacks already began → at the start of the next round
 # Tapping the waiting card again takes it back. One card per side per round.
 func _arm(key: String, mine: bool) -> void:
-	if _over:
+	if _over or not (_hand if mine else _opp_hand).has(key):
 		return
 	var was: String = _armed if mine else _opp_armed
 	var now := "" if was == key else key
@@ -267,6 +269,7 @@ func _choose_cards() -> Array:
 func _use_card(hand: Array, source: Array, owner: int, key: String) -> void:
 	hand.erase(key)
 	source.erase(key)
+	_refresh_hands()   # it leaves the table at once, so it can't be tapped again
 	if owner >= 0:
 		EventBus.hand_changed.emit(owner)
 		EventBus.card_played.emit(owner, key)
@@ -672,7 +675,8 @@ func _end(player_won: bool) -> void:
 			var orig: Dictionary = _src_team[oi]
 			orig["current_hp"] = clampi(int(m.get("current_hp", 0)), 0, int(orig.get("hp", 1)))
 	if player_won:
-		_logln("[color=#9f9]You won the battle![/color]")
+		if not _use_arena:   # (the arena shows the result itself)
+			_logln("[color=#9f9]You won the battle![/color]")
 		var survivors: Array = []
 		for m in _team.filter(_alive):
 			_credit_stars(m, 0.5, false)   # survival isn't KO-capped
@@ -680,7 +684,7 @@ func _end(player_won: bool) -> void:
 		if not survivors.is_empty():
 			_logln("[color=#d3a8ff]%s earn%s half a star for surviving![/color]" % [
 				", ".join(survivors), "s" if survivors.size() == 1 else ""])
-	else:
+	elif not _use_arena:
 		_logln("[color=#f99]Your team was defeated…[/color]")
 	if not _skipping and visible:
 		Sfx.play("win" if player_won else "lose")

@@ -42,7 +42,7 @@ func _refresh() -> void:
 
 func _make_card(i: int) -> Control:
 	var mon: Dictionary = _player().team[i]
-	var card := UIKit.card_panel(Vector2(306, 104), Color(0.14, 0.12, 0.26, 0.9))
+	var card := UIKit.card_panel(Vector2(306, 118), Color(0.14, 0.12, 0.26, 0.9))
 	var row := UIKit.hbox(8)
 	card.add_child(row)
 	row.add_child(UIKit.spirit_sprite(mon, Vector2(84, 84)))
@@ -50,7 +50,7 @@ func _make_card(i: int) -> Control:
 	info.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	info.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	row.add_child(info)
-	info.add_child(UIKit.label("[%d] %s  %s" % [i + 1, mon["name"], SpiritsData.star_text(mon.get("stars", 0))], 16))
+	info.add_child(UIKit.label("[%d] %s" % [i + 1, mon["name"]], 16))
 	var sub := UIKit.label("✦%s · [%s]" % [SpiritsData.move_of(SpiritsData.move_key(mon))["name"], SpiritsData.type_text(mon)], 13)
 	sub.clip_text = true
 	sub.modulate = Color(1, 1, 1, 0.75)
@@ -58,6 +58,7 @@ func _make_card(i: int) -> Control:
 	var hp := UIKit.hp_bar(10)
 	UIKit.set_hp(hp, int(mon.get("current_hp", 0)), int(mon.get("hp", 1)))
 	info.add_child(hp)
+	info.add_child(UIKit.exp_row(mon, 12, 7))
 	info.add_child(UIKit.label("HP %d/%d  ATK:%d DEF:%d SPD:%d" % [mon.get("current_hp", 0), mon.get("hp", 0),
 		mon.get("atk", 0), mon.get("def", 0), mon.get("spd", 0)], 13))
 	var buttons := UIKit.hbox(4)

@@ -26,6 +26,7 @@ func _on_started(idx: int, spirit: Dictionary) -> void:
 	if spirit.get("_event_fight", false) or spirit.get("_no_catch", false):
 		# an event spirit that wants a fight
 		if await _fight(idx, spirit) and not spirit.get("_no_catch", false):
+			spirit["_beaten"] = true   # beaten in a fight: +1 free catch die
 			await _hunt_it(idx, spirit, true)
 	else:
 		await _hunt_it(idx, spirit, false)
@@ -38,6 +39,7 @@ func _hunt_it(idx: int, spirit: Dictionary, already_fought: bool) -> void:
 	UIManager.open(_hunt)
 	var outcome: String = await _hunt.done
 	if outcome == "fight" and await _fight_with_lead(idx, spirit):
+		spirit["_beaten"] = true   # beaten in a fight: +1 free catch die
 		await _hunt_it(idx, spirit, true)
 
 # A battle vs one wild/event spirit: no team screen — your first spirits that

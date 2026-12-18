@@ -63,7 +63,7 @@ func _on_evolved(i: int, s: Dictionary) -> void:
 	_add(i, "%s evolved!" % s.get("name", "?"), C_EVO)
 
 func _on_star(i: int, s: Dictionary) -> void:
-	_add(i, "%s gained a star ★" % s.get("name", "?"), C_EVO)
+	_add(i, "%s grew to %s ⬆" % [s.get("name", "?"), SpiritsData.star_text(s.get("stars", 0))], C_EVO)
 
 func _on_won(i: int) -> void:
 	_add(i, "WINS THE GAME! 🏆", C_GOLD)

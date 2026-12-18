@@ -490,7 +490,7 @@ func _apply_outcome(out: Dictionary) -> String:
 	if out.has("trait"):
 		parts.append(EventsData.grant_trait(lead, String(out["trait"])))
 	if out.get("star", false):
-		parts.append("%s gains a star! ★" % lead["name"])
+		parts.append("%s levels up! ⬆" % lead["name"])
 	if out.get("fight", false):
 		_pending_fight = _spirit.duplicate(true)
 		_pending_fight["_event_fight"] = true   # a real battle, not a hunt

@@ -174,7 +174,7 @@ static func gym_trainer(type: String) -> Array:
 const MAPS := {
 	1: {"name": "Haunted Valley",   "scene": "res://Scenes/Board/Map1.tscn", "target": 30, "start_team": 1,
 		"blurb": "The full adventure: 8 towns, long roads."},
-	2: {"name": "Crossroads",       "scene": "res://Scenes/Board/Map2.tscn", "target": 30, "start_team": 1, "view_3d": true,
+	2: {"name": "Crossroads",       "scene": "res://Scenes/Board/Map2.tscn", "target": 30, "start_team": 1, "view_3d": true, "theme": "fall",
 		"blurb": "Small and fast — every road meets in the middle. Lots of ⚔ Clash."},
 	# Haunted Valley's layout in 3D: the first three towns stay villages, the
 	# rest are built up as cities. (Festival Grounds, Map3.tscn, is unlisted.)

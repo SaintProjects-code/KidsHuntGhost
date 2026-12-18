@@ -1,7 +1,9 @@
 extends MenuWindow
-## Battle screen, layer 1 of 3: the LOOK. Builds the layout (enemy row on top,
-## your row below, log + tactic-card hand + buttons along the bottom), the
-## spirit cards, and every animation/log helper the rules layers call.
+## Battle screen, layer 1 of 3: the LOOK, and every animation/log helper the
+## rules layers call. 2D maps: a window with the enemy row on top, your row
+## below, and log + tactic cards + buttons along the bottom. 3D maps: the
+## full-screen arena (_stage) with each side's tactic cards behind its trainer
+## and only the buttons along the bottom — no log.
 ##   BattleView  →  BattleRules (abilities, statuses, hits)  →  BattleScreen (flow, cards)
 
 signal finished(player_won: bool)
@@ -10,6 +12,8 @@ const CARD_SIZE := Vector2(150, 150)   # fixed slot so cards can animate freely
 const TRAINER_W := 96.0
 const LUNGE := 26.0
 const HAND_CARD := Vector2(62, 84)
+const ARENA_CARD := Vector2(42, 57)      # 3D mode: small cards…
+const ARENA_CARD_GAP := 62.0             # …this far behind their trainer
 
 const CARD_BG := Color(0.55, 0.76, 0.47)
 const BANNER_BG := Color(0.07, 0.1, 0.06, 0.85)
@@ -65,6 +69,9 @@ const ArenaScript := preload("res://Scenes/UI/Battle/BattleArena.gd")
 var _arena                            # the 3D stage (3D maps only) — a BattleArena
 var _arena_voters: Array = []         # [your side, their side] vote portraits in 3D mode
 var _use_arena := false
+var _stage: Control                   # 3D mode: covers the screen (arena, hands, buttons)
+var _stage_btns: HBoxContainer
+var _homes: Array = []                # [node, its 2D-mode parent, its 3D-mode parent]
 var _weather_fx: Control
 var _weather_tag: Label
 var _auto := false                    # rounds play by themselves (never picks your cards)
@@ -104,15 +111,22 @@ func _ready() -> void:
 	_team_name_lbl = team_side["name"]
 	_team_voters = team_side["voters"]
 
+	_stage = Control.new()
+	_stage.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_stage.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_stage.hide()
+	add_child(_stage)
 	_arena = ArenaScript.new()
 	_arena.view = self
-	_arena.hide()
-	col.add_child(_arena)
-	# the vote portraits sit in the arena's top corners in 3D mode
+	_arena.custom_minimum_size = Vector2.ZERO
+	_arena.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_stage.add_child(_arena)
+	_stage_btns = UIKit.hbox(14)
+	_stage.add_child(_stage_btns)
+	# the vote portraits sit under the arena's team icons in 3D mode
 	_arena_voters = [UIKit.hbox(2), UIKit.hbox(2)]
 	for k in 2:
-		_arena_voters[k].position = Vector2(12, 8) if k == 0 else Vector2(_arena.custom_minimum_size.x - 220, 8)
-		_arena.add_child(_arena_voters[k])
+		_stage.add_child(_arena_voters[k])
 
 	# bottom strip: log | your tactic cards | buttons
 	var bottom := UIKit.hbox(12)
@@ -156,6 +170,8 @@ func _ready() -> void:
 	_speed_btn = _small("1x", 70, _on_speed_toggle)
 	arow.add_child(_speed_btn)
 
+	_homes = [[brow, btns, _stage_btns], [arow, btns, _stage_btns], [_hand_box, hand_col, _stage], [_opp_hand_box, head, _stage]]
+
 	# layout is only final once shown — refit every time the window opens,
 	# and start the intro once it can actually be seen
 	# the weather rages over the battle too (a softer tint so text stays readable)
@@ -178,6 +194,8 @@ func _ready() -> void:
 func _process(_delta: float) -> void:
 	if not visible or _weather_tag == null:
 		return
+	if _use_arena:
+		_layout_stage()
 	_weather_fx.move_to_front()
 	_weather_tag.move_to_front()
 	var w: Dictionary = preload("res://Data/WeatherData.gd").info(GameState.weather)
@@ -187,6 +205,55 @@ func _process(_delta: float) -> void:
 		_weather_tag.tooltip_text = String(w["desc"])
 		var pr := Rect2(panel.position, panel.size * panel.scale)
 		_weather_tag.position = pr.position + Vector2(18, 14)
+		if _use_arena:
+			_weather_tag.position = Vector2((size.x - _weather_tag.size.x) * 0.5, 56)
+
+# 3D mode: buttons centred along the bottom, each side's tactic cards behind
+# its trainer, vote portraits under the team icons.
+func _layout_stage() -> void:
+	var bs := _stage_btns.get_combined_minimum_size()
+	_stage_btns.size = bs
+	_stage_btns.position = Vector2((_stage.size.x - bs.x) * 0.5, _stage.size.y - bs.y - 12)
+	var hands := [_hand_box, _opp_hand_box]
+	for k in 2:
+		var hs: Vector2 = hands[k].get_combined_minimum_size()
+		var at: Vector2 = _arena.trainer_screen(k)
+		hands[k].size = hs
+		hands[k].position = Vector2(maxf(6.0, at.x - ARENA_CARD_GAP - hs.x) if k == 0 else minf(_stage.size.x - 6 - hs.x, at.x + ARENA_CARD_GAP), at.y - hs.y * 0.5)
+		var vs: Vector2 = _arena_voters[k].get_combined_minimum_size()
+		_arena_voters[k].position = Vector2(20 if k == 0 else _stage.size.x - vs.x - 20, 84)
+
+# Move the shared pieces (buttons, hands) between the window and the arena.
+func _rehome() -> void:
+	for h in _homes:
+		var to: Node = h[2] if _use_arena else h[1]
+		if h[0].get_parent() != to:
+			h[0].get_parent().remove_child(h[0])
+			to.add_child(h[0])
+	for box in [_hand_box, _opp_hand_box]:
+		box.custom_minimum_size = Vector2.ZERO if _use_arena or box == _opp_hand_box else Vector2(0, HAND_CARD.y + 12)
+		box.add_theme_constant_override("separation", -18 if _use_arena else 4)   # overlapping, like a held hand
+	for b in [_next_btn, _skip_btn, _continue_btn, _auto_btn, _speed_btn]:
+		_skin_button(b)
+
+# 3D mode: slanted dark buttons to match the arena's plates.
+func _skin_button(b: Button) -> void:
+	UIKit.style_button(b, UIKit.kind_for(b.text), UIKit.size_for(36))
+	b.add_theme_font_size_override("font_size", 14)
+	if not _use_arena:
+		return
+	var main := b == _next_btn or b == _continue_btn
+	for state in ["normal", "hover", "pressed", "disabled"]:
+		var bg := Color("e5323c") if main else Color("23243a")
+		if state == "hover":
+			bg = bg.lightened(0.15)
+		elif state == "pressed":
+			bg = bg.darkened(0.2)
+		elif state == "disabled":
+			bg = Color("3a3b4c")
+		var sb := UIKit.box(bg, 3, 3, Color("12121c"), Vector2(14, 6))
+		sb.skew = Vector2(0.2, 0)
+		b.add_theme_stylebox_override(state, sb)
 
 func _small(text: String, w: float, cb: Callable) -> Button:
 	var b := _button(text, cb, 36)
@@ -222,6 +289,8 @@ func _make_team_row(parent: Control, is_player: bool) -> Dictionary:
 # Fit the window to the game view AND keep it centred. A CenterContainer can't
 # lift an oversized child above the top edge, so the panel is placed by hand.
 func _fit_to_screen() -> void:
+	if _use_arena:
+		return   # the arena fills the screen by itself
 	if not _detached:
 		var cc: Node = panel.get_parent()
 		if cc != self:
@@ -249,16 +318,16 @@ func _fit_to_screen() -> void:
 # keep the card rows exactly as before.
 func _set_mode() -> void:
 	_use_arena = bool(GameData.map_info(GameState.active_map).get("view_3d", false))
-	_arena.visible = _use_arena
-	_cards_box.visible = not _use_arena
+	_stage.visible = _use_arena
+	panel.visible = not _use_arena
+	_rehome()
 	if _dim:
-		_dim.color = Color(0, 0, 0, 0.75 if _use_arena else 0.55)   # the 3D map stays visible, in the dark
+		_dim.color = Color(0, 0, 0, 1.0 if _use_arena else 0.55)
 		# cover the whole screen whatever the window size (the root can be
 		# smaller than a stretched/resized game window)
 		_dim.set_anchors_preset(Control.PRESET_TOP_LEFT)
 		_dim.position = Vector2(-4000, -4000)
 		_dim.size = Vector2(12000, 12000)
-	panel.add_theme_stylebox_override("panel", UIKit.box(Color(UIKit.NIGHT, 0.72 if _use_arena else 1.0), 18, 3, Color(UIKit.PURPLE, 0.7)))
 
 # A 3D battle takes the whole screen: the board's own UI hides.
 func _board_ui_shown(on: bool) -> void:
@@ -566,9 +635,15 @@ func _tactic_banner(icon: String, headline: String, sub: String, color: Color, s
 	if _quiet():
 		return
 	if _use_arena:
-		# 3D: a small tag over the spirit of whoever played it
-		_arena.card_pop(0 if side > 0 else (1 if side < 0 else -1), icon,
-			headline + ("  —  " + sub if sub != "" else ""), color)
+		# 3D: a card is SAID by its trainer (speech bubble); an effect kicking
+		# in is a small tag
+		if side != 0:
+			var info := CardsData.card(key) if key != "" else {}
+			var played := sub == "" and key != ""
+			_arena.speech(0 if side > 0 else 1, key, String(info.get("name", key)) + "!" if played else headline,
+				String(info.get("desc", "")) if played else sub)
+		else:
+			_arena.card_pop(-1, icon, headline + ("  —  " + sub if sub != "" else ""), color)
 		Sfx.play("card", 0.9)
 		return
 	if is_instance_valid(_banner):
@@ -627,6 +702,9 @@ func _beat(time: float = 0.5) -> void:
 	await get_tree().create_timer(time / _speed).timeout
 
 func _logln(t: String) -> void:
+	if _over and _use_arena:   # no log in the arena: the closing lines go under the result
+		var re := RegEx.create_from_string("\\[/?color[^\\]]*\\]")
+		_arena.end_lines.append(re.sub(t, "", true))
 	_log.append_text(t + "\n")
 
 # A spirit's name coloured by side: yours blue, the enemy's red.
@@ -639,6 +717,8 @@ func _abn(ability_name: String) -> String:
 # [phase] Ability Spirit effect — sways the card, then holds a beat.
 func _ability_line(phase: String, mon: Dictionary, ability_name: String, effect: String) -> void:
 	_anim_ability(mon)
+	if _use_arena and not _quiet():
+		_arena.tag_on(mon, ability_name, Color("ffe23a"))
 	_logln("[%s] %s %s %s" % [phase, _abn(ability_name), _who(mon), effect])
 	await _beat(0.55)
 

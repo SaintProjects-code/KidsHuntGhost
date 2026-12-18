@@ -4,8 +4,11 @@
 (() => {
   const $ = (id) => document.getElementById(id);
   const saved = JSON.parse(localStorage.getItem("khg") || "{}");
-  // the room code is typed in (it's never in the address)
+  // the game's QR code opens this page with the room code after the # (which
+  // never leaves the phone); without it the code is typed in
+  const scanned = (location.hash.match(/^#([A-Za-z]{4})$/) || [])[1]?.toUpperCase() || "";
   $("name").value = saved.name || "";
+  $("code").value = scanned;
 
   let ws = null, me = { id: saved.id || null, code: saved.code || null, name: saved.name || "" };
   let rev = 0, retry = 0, joined = false, wantJoin = false, autoJoin = false;
@@ -74,7 +77,8 @@
     else connect();
   };
   // came back to the page mid-game: rejoin the same seat straight away
-  if (me.code && me.id && me.name) {
+  // (unless a different room was just scanned)
+  if (me.code && me.id && me.name && (!scanned || scanned === me.code)) {
     wantJoin = true;
     autoJoin = true;
     connect();
@@ -186,9 +190,11 @@
       });
       box.append(list);
     } else if (v.screen === "pad") {
-      const pad = el("div", "pad");
-      for (const [k, label] of [["action", v.action || "ACTION"], ["left", "◀"], ["middle", "●"], ["right", "▶"]]) {
-        pad.append(holdButton(label, k === "action" ? "action" : "", (down) => sendMsg({ pad: k, down })));
+      // only the buttons this minigame uses, named as on the TV
+      const keys = v.keys || [["action", v.action || "ACTION"], ["left", "◀"], ["middle", "●"], ["right", "▶"]];
+      const pad = el("div", "pad n" + keys.length + (keys.some((k) => k[1] === "▲") ? " dpad" : ""));
+      for (const [k, label] of keys) {
+        pad.append(holdButton(label, k === "action" ? "action" : k === "attack" ? "attack" : "", (down) => sendMsg({ pad: k, down })));
       }
       box.append(pad);
     } else {

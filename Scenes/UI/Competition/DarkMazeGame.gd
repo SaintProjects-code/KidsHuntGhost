@@ -1,548 +1,473 @@
 extends CompGame
-## 🌀 Dark Maze — everyone races their own maze at once, each in a panel lit
-## only by a flickering lantern. Spirits walk automatically (SPD = walking
-## speed); at each 3-way crossroad pick LEFT / MIDDLE / RIGHT (your keys, or
-## the buttons). One arm is the way on; the others are a trap (−30 HP), a dead
-## end, or a wrong turn (back one room). A high HP tier shakes off traps
-## faster. Hints show in the light: cap wall,
-## red spikes, grey arrow, gold star. First one out wins.
+## 🌀 Dark Maze — one big, pitch-dark maze, made up fresh every game and bigger
+## with more players. Everyone starts in their own corner and only sees the
+## circle of light around them. Find the star! Whoever gets it scores a point
+## and a new one appears somewhere else straight away. Most stars after a
+## minute wins. A star nobody finds for a while starts to shine in the dark.
+## Move with UP / LEFT / DOWN / RIGHT (the action key is UP) or hold the mouse.
+## ATTACK is a punch: it stuns whoever is right in front (not through walls).
+## SPD = walks faster, DEF = a bigger circle of light, ATK = stuns for longer,
+## HP = gets over a stun sooner.
 
-var order: Array = []   # player indices in escape order
+# The maze grows with the number of players: columns × rows for 1…6 of them.
+const SIZES := [Vector2i(10, 4), Vector2i(10, 4), Vector2i(12, 5), Vector2i(13, 6), Vector2i(15, 6), Vector2i(17, 7)]
+const SPACE := Vector2(38.6, 17.0)       # what it fills, in world units
+const MID := Vector3(0, 0, 1.5)
+const WALL_H := 1.0
+const WALL_W := 0.45
+const STEP := [Vector2i(0, -1), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(1, 0)]
+const KEYS := ["action", "left", "middle", "right"]      # same order as STEP
+const REST := 3.5             # seconds between attacks
+const SAFE := 1.5             # nobody can stun you again for this long
+const GLOW_AT := 8.0          # seconds until a star nobody has found lights up
+const DARKNESS := """
+shader_type spatial;
+render_mode unshaded, depth_test_disabled, cull_disabled, shadows_disabled;
+uniform vec3 lights[12];      // x, z, radius
+uniform float dark = 1.0;
+varying vec2 at;
+void vertex() { at = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xz; }
+void fragment() {
+	float d = 1.0;
+	for (int i = 0; i < 12; i++) {
+		float r = lights[i].z;
+		if (r > 0.01) { d *= smoothstep(r * 0.78, r, distance(at, lights[i].xy)); }
+	}
+	ALBEDO = vec3(0.02, 0.015, 0.05);
+	ALPHA = d * dark;
+}
+"""
+
+var COLS := 16
+var ROWS := 7
+var CELL := 2.4               # world units
+var _zoom := 1.0              # 1 = the size for 4 players
+var _open: Array = []         # per cell: [up, left, down, right] ways out
+var _star := {}               # {cell, dist (steps from every cell), n3, shine, t}
 
 func _init_game() -> void:
-	layout = Layout.GRID
-	how_to = "Each room has 3 doors — pick LEFT / MIDDLE / RIGHT. Every room gives a different clue: marks, a sign, candles, a quick peek or a glow. Pick fast for a speed boost!"
-	custom_minimum_size = Vector2(650, 440)
+	record_key = "dark_maze_stars"
+	time_limit = 60.0
+	uses = KEYS + ["attack"]
+	pad_names = {"action": "▲", "left": "◀", "middle": "▼", "right": "▶"}
+	how_to = "It's dark! Find the star — then look for the next one.\nMost stars after one minute wins! ATTACK punches whoever is in front of you."
+	var grid: Vector2i = SIZES[clampi(lanes.size(), 1, 6) - 1]
+	COLS = grid.x
+	ROWS = grid.y
+	CELL = minf(SPACE.x / COLS, SPACE.y / ROWS)
+	_zoom = CELL / 2.4
 	for lane in lanes:
-		var panel := MazePanel.new(lane, self)
-		panel.escaped.connect(_on_escaped)
-		add_child(panel)
-		move_child(panel, 0)   # banners draw above the panels
-		lane["panel"] = panel
+		var s: Dictionary = lane["spirit"]
+		lane.merge({"cell": Vector2i.ZERO, "to": Vector2i.ZERO, "k": 0.0, "dir": -1, "last": -1, "tap": 0.0,
+			"speed": (3.49 + int(s.get("spd", 3)) * 0.07) / sqrt(_zoom),
+			"light": (2.8 + int(s.get("def", 3)) * 0.2) * _zoom,
+			"power": 0.7 + int(s.get("atk", 3)) * 0.1,           # seconds of stun
+			"tough": 1.15 - int(s.get("hp_stat", 3)) * 0.08,      # × a stun they take
+			"look": 2, "punch": 2, "arm": 0.6, "stun": 0.0, "immune": 0.0, "rest": 1.5, "swing": 0.0,
+			"stars": 0, "seen": {}, "nose": randf_range(0.08, 0.35), "face_r": false})
+	_new_maze()
+
+func status(lane: Dictionary) -> String:
+	return "★ %d" % lane["stars"]
+
+# Most stars; level → whoever is nearest to the next one.
+func score(lane: Dictionary) -> float:
+	return lane["stars"] * 1000.0 - _steps(lane["cell"])
+
+func finish() -> void:
+	var best: int = lanes.map(func(l): return l["stars"]).max()
+	end_note = "%d star%s!" % [best, "" if best == 1 else "s"]
+	super.finish()
+
+func name_tag(lane: Dictionary) -> String:
+	var top: int = lanes.map(func(l): return l["stars"]).max()
+	return ("👑 " if top > 0 and lane["stars"] == top else "") + super.name_tag(lane)
 
 func keys_text(lane: Dictionary) -> String:
-	return "%s / %s / %s for left / middle / right (or click the buttons)" % [Controls.key_name(lane["slot"], "left"),
-		Controls.key_name(lane["slot"], "middle"), Controls.key_name(lane["slot"], "right")]
+	return "hold  %s    attack  %s" % [" ".join(KEYS.map(func(a): return btn(lane, a))), btn(lane, "attack").trim_suffix(" ATTACK")]
 
-# Panels fill the 2×2 grid, whatever the window size.
-func _process(delta: float) -> void:
+# ── the maze ──────────────────────────────────────────────────────────────────
+
+func _id(c: Vector2i) -> int:
+	return c.y * COLS + c.x
+
+func _inside(c: Vector2i) -> bool:
+	return c.x >= 0 and c.y >= 0 and c.x < COLS and c.y < ROWS
+
+func _join(c: Vector2i, d: int) -> void:
+	_open[_id(c)][d] = true
+	_open[_id(c + STEP[d])][(d + 2) % 4] = true
+
+func _new_maze() -> void:
+	_open = []
+	for i in COLS * ROWS:
+		_open.append([false, false, false, false])
+	# carve: walk to a random unvisited neighbour, back up when stuck
+	var been := {}
+	var trail := [Vector2i(COLS / 2, ROWS / 2)]
+	been[trail[0]] = true
+	while not trail.is_empty():
+		var c: Vector2i = trail[-1]
+		var ways := range(4).filter(func(d): return _inside(c + STEP[d]) and not been.has(c + STEP[d]))
+		if ways.is_empty():
+			trail.pop_back()
+			continue
+		var d: int = ways.pick_random()
+		_join(c, d)
+		been[c + STEP[d]] = true
+		trail.append(c + STEP[d])
+	# open up every dead end, so it's easy to get around
+	for i in _open.size():
+		var c := Vector2i(i % COLS, i / COLS)
+		if _open[i].count(true) == 1:
+			var shut := range(4).filter(func(d): return not _open[i][d] and _inside(c + STEP[d]))
+			if not shut.is_empty():
+				_join(c, shut.pick_random())
+	# a corner each; the 5th and 6th start in the middle of the long sides
+	var right := COLS - 1
+	var low := ROWS - 1
+	var spots := [Vector2i(0, 0), Vector2i(right, low), Vector2i(right, 0), Vector2i(0, low),
+		Vector2i(COLS / 2, 0), Vector2i(COLS / 2, low)].slice(0, maxi(lanes.size(), 1))
+	spots.shuffle()
 	for i in lanes.size():
-		var r := lane_rect(i)
-		lanes[i]["panel"].position = r.position
-		lanes[i]["panel"].size = r.size
-	super._process(delta)
+		lanes[i].merge({"cell": spots[i], "to": spots[i], "k": 0.0, "dir": -1}, true)
+	_new_star()
 
-func _on_escaped(idx: int) -> void:
-	order.append(idx)
-	_lane_by_idx(idx)["panel"].place = order.size()
-	result_value = t
-	if one_left(lanes.size() - order.size()):   # the last one in the maze comes last anyway
-		finish()
-
-func _on_action(lane: Dictionary, action: String) -> void:
-	if action in ["left", "middle", "right"]:
-		lane["panel"].choose(action)
-
-func _gui_input(_ev: InputEvent) -> void:
-	pass   # the panels have their own buttons
-
-func ranks() -> Array:
-	var out: Array = order.duplicate()
+# The next star: a good walk for everybody, and about as far for each of them.
+func _new_star() -> void:
+	var best := Vector2i.ZERO
+	var best_fair := -INF
+	for tries in 24:
+		var c := Vector2i(randi() % COLS, randi() % ROWS)
+		var dist := _distances(c)
+		var walks := lanes.map(func(l): return dist[_id(l["to"])])
+		var fair: float = minf(walks.min(), COLS * 0.7) * 1.5 - (walks.max() - walks.min()) * 0.5 + randf() * 4.0
+		if walks.min() >= 3 and fair > best_fair:
+			best_fair = fair
+			best = c
+	_star = {"cell": best, "dist": _distances(best), "shine": 0.0, "t": 0.0}
 	for lane in lanes:
-		if not out.has(lane["idx"]):
-			out.append(lane["idx"])
+		lane["seen"] = {}      # CPUs start looking all over again
+
+# Steps from `c` to every cell.
+func _distances(c: Vector2i) -> Array:
+	var out: Array = []
+	out.resize(COLS * ROWS)
+	out.fill(999)
+	out[_id(c)] = 0
+	var todo := [c]
+	while not todo.is_empty():
+		var at: Vector2i = todo.pop_front()
+		for d in 4:
+			var to: Vector2i = at + STEP[d]
+			if _open[_id(at)][d] and out[_id(to)] == 999:
+				out[_id(to)] = out[_id(at)] + 1
+				todo.append(to)
 	return out
 
-func result_text() -> String:
-	return "🏁 %s escapes first!" % _lane_by_idx(ranks()[0])["name"]
+func _steps(c: Vector2i) -> int:
+	return _star["dist"][_id(c)]
 
-# One player's maze: walk (walls scrolling by) → fork (Left/Middle/Right) →
-# back (walk of shame) → out.
-class MazePanel:
-	extends Control
+# ── playing ───────────────────────────────────────────────────────────────────
 
-	signal escaped(idx: int)
-
-	const FORKS := 5
-	const BACK_TIME := 0.9
-	const HINT_HAZARD := 0.6   # chance a hazard arm shows its marker
-	const HINT_PATH := 0.35    # chance the path arm shows its star
-	const BG := Color(0.02, 0.02, 0.05)
-	const WALL := Color(0.08, 0.07, 0.12)
-	const DIRS := ["left", "middle", "right"]
-
-	var lane: Dictionary
-	var game
-	var place := 0
-	var phase := "walk"        # walk / fork / enter / back / out
-	const ENTER_TIME := 0.9    # walking through the chosen door
-	const QUICK := 1.6         # pick the right door this fast → a speed boost
-	const HINTS := ["marks", "peek", "sign", "candles", "glow"]
-	var hint := "marks"        # this room's kind of clue
-	var clue := ""             # what the room says (shown while choosing)
-	var candles := {}          # dir -> 1..3 (the "candles" clue)
-	var pending := ""          # the door being walked through
-	var quick := false
-	var t := 0.0
-	var walk_time := 1.6
-	var back_time := BACK_TIME
-	var forks_passed := 0      # rooms cleared
-	var arms := {}             # dir -> "path" | "trap" | "dead" | "back"
-	var treasure := ""         # a "path" door can be a treasure room (a quicker next walk)
-	var last_pick := ""        # the door just chosen (the 3D view walks through it)
-	var revealed := {}
-	var msg := ""
-	var smart := 0.8
-	var _step_t := 0.0
-	var _flash := 0.0
-	var _shake := 0.0
-	var _sparkles: Array = []
-	var _buttons := {}
-
-	func _init(l: Dictionary, owner_game) -> void:
-		lane = l
-		game = owner_game
-		custom_minimum_size = Vector2(220, 160)   # small enough for a 3 × 2 grid of six
-		texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-		# SPD 1 → ~2.3s per corridor, SPD 6 → ~0.8s
-		walk_time = clampf(2.6 - 0.3 * float(lane["spirit"].get("spd", 2)), 0.8, 2.6)
-		smart = randf_range(0.6, 0.95)
-
-	func _ready() -> void:
-		var x := {"left": [0.0, 8, 100], "middle": [0.5, -52, 52], "right": [1.0, -100, -8]}
-		for d in DIRS:
-			var b := Button.new()
-			b.text = {"left": "⬅ ", "middle": "⬆ ", "right": "➡ "}[d] + (Controls.key_name(lane["slot"], d) if lane["human"] else "")
-			b.focus_mode = Control.FOCUS_NONE
-			b.anchor_left = x[d][0]
-			b.anchor_right = x[d][0]
-			b.offset_left = x[d][1]
-			b.offset_right = x[d][2]
-			b.offset_top = 30
-			b.offset_bottom = 64
-			b.add_theme_stylebox_override("normal", UIKit.box(Color(0.1, 0.45, 0.75, 0.9), 12, 2, Color(0.6, 0.9, 1.0, 0.6)))
-			b.add_theme_stylebox_override("hover", UIKit.box(Color(0.25, 0.6, 0.9), 12, 2, Color(0.8, 1.0, 1.0, 0.8)))
-			b.add_theme_stylebox_override("pressed", UIKit.box(Color(0.05, 0.3, 0.55), 12, 2, Color(0.6, 0.9, 1.0, 0.6)))
-			b.pressed.connect(func(): choose(d))
-			add_child(b)
-			_buttons[d] = b
-		_set_buttons(false)
-
-	func _set_buttons(on: bool) -> void:
-		for d in _buttons:
-			_buttons[d].visible = on and lane["human"]
-
-	func _process(delta: float) -> void:
-		if not game.running and phase != "out":
-			queue_redraw()
-			return   # wait for GO
-		_flash = maxf(0.0, _flash - delta * 2.5)
-		_shake = maxf(0.0, _shake - delta * 25.0)
-		for s in _sparkles:
-			s["p"] += s["v"] * delta
-			s["life"] -= delta
-		_sparkles = _sparkles.filter(func(s): return s["life"] > 0.0)
-		match phase:
-			"enter":
-				t += delta
-				if t >= ENTER_TIME:
-					_resolve(pending)
-			"fork":
-				t += delta
-			"walk", "back":
-				t += delta
-				_step_t += delta
-				if _step_t > 0.32 and lane["human"]:
-					_step_t = 0.0
-					Sfx.play("step", randf_range(0.8, 1.0), -8.0)
-				if t >= (walk_time if phase == "walk" else back_time):
-					if phase == "walk" and forks_passed >= FORKS:
-						_escape()
-					else:
-						_enter_fork()
-		queue_redraw()
-
-	func _enter_fork() -> void:
-		phase = "fork"
-		t = 0.0
-		var dirs := DIRS.duplicate()
-		dirs.shuffle()
-		var hazards := ["trap", "dead", "back"]
-		hazards.shuffle()
-		arms = {dirs[0]: "path", dirs[1]: hazards[0], dirs[2]: hazards[1]}
-		treasure = dirs[0] if randf() < 0.3 else ""
-		hint = HINTS.pick_random() if forks_passed > 0 else "marks"
-
-		for d in DIRS:
-			revealed[d] = hint == "marks" and randf() < (HINT_PATH if arms[d] == "path" else HINT_HAZARD)
-		match hint:
-			"marks":
-				clue = "Look for marks in the light"
-			"peek":
-				clue = "👀 Quick — watch the doors!"
-			"sign":
-				clue = "🪧 Not %s, not %s" % [dirs[1].to_upper(), dirs[2].to_upper()]
-			"candles":
-				var most := randf() < 0.5
-				var n := [3, 2, 1] if most else [1, 2, 3]
-				candles = {dirs[0]: n[0], dirs[1]: n[1], dirs[2]: n[2]}
-				if randf() < 0.5:
-					candles[dirs[1]] = n[2]
-					candles[dirs[2]] = n[1]
-				clue = "🕯 Go %s candles" % ("MOST" if most else "FEWEST")
-			"glow":
-				clue = "✨ Watch for the glow"
-		msg = clue
-		if lane["human"]:
-			_set_buttons(true)
-		else:
-			_cpu_pick()
-
-	# CPU: follows a visible star, avoids visible hazards, guesses the rest.
-	func _cpu_pick() -> void:
-		await get_tree().create_timer(randf_range(0.5, 1.1)).timeout
-		if phase != "fork":
-			return
-		var pick := ""
-		var path_d := ""
-		for d in DIRS:
-			if arms[d] == "path":
-				path_d = d
-		if hint != "marks":
-			# reading / remembering / spotting the clue — usually right
-			var odds := {"peek": 0.85, "sign": 1.0, "candles": 0.95, "glow": 0.8}
-			choose(path_d if randf() < smart * float(odds.get(hint, 1.0)) else DIRS.pick_random())
-			return
-		if randf() < smart:
-			for d in DIRS:
-				if revealed[d] and arms[d] == "path":
-					pick = d
-			if pick == "":
-				var safe: Array = DIRS.filter(func(d): return not (revealed[d] and arms[d] != "path"))
-				if not safe.is_empty():
-					pick = safe.pick_random()
-		choose(pick if pick != "" else DIRS.pick_random())
-
-	func choose(dir: String) -> void:
-		if phase != "fork":
-			return
-		_set_buttons(false)
-		quick = t <= QUICK
-		t = 0.0
-		last_pick = dir
-		pending = dir
-		phase = "enter"   # walk up to the door and through it first
-		msg = "…"
-
-	# What's behind the door, once the spirit is through it.
-	func shows(d: String) -> bool:
-		if phase == "enter":
-			return d == pending
-		if phase != "fork":
-			return false
-		match hint:
-			"marks":
-				return revealed.get(d, false)
-			"peek":
-				return t < 0.8
-			"glow":
-				return arms.get(d, "") == "path" and fmod(t, 1.4) > 1.1
-		return false
-
-	func _resolve(dir: String) -> void:
-		t = 0.0
-		back_time = BACK_TIME
-		match arms.get(dir, "dead"):
-			"path":
-				forks_passed += 1
-				phase = "walk"
-				if dir == treasure:
-					msg = "💰 Treasure room!"
-					t = walk_time * 0.4   # a head start into the next corridor
-					Sfx.play("coin")
-				elif quick:
-					msg = "⚡ Quick! Speed boost"
-					t = walk_time * 0.35
-				else:
-					msg = "✓ Right way!"
-				Sfx.play("collect", 0.8)
-			"trap":
-				var s: Dictionary = lane["spirit"]
-				s["current_hp"] = maxi(1, int(s.get("current_hp", s.get("hp", 60))) - 30)
-				phase = "back"
-				msg = "💥 Spikes! −30 HP"
-				# HP 1 → 1.6s stuck … HP 6 → 0.8s
-				back_time = 1.76 - int(s.get("hp_stat", 2)) * 0.16
-				_flash = 1.0
-				_shake = 9.0
-				Sfx.play("crash")
-			"dead":
-				phase = "back"
-				msg = "🕳 Trap door!"
-				Sfx.play("error")
-			"back":
-				forks_passed = maxi(0, forks_passed - 1)
-				phase = "back"
-				msg = "↩ Wrong way — back a room!"
-				Sfx.play("whoosh")
-
-	func _escape() -> void:
-		phase = "out"
-		_set_buttons(false)
-		msg = "🎉 Out!"
-		for k in 24:
-			var a := randf() * TAU
-			_sparkles.append({"p": size * 0.5, "v": Vector2(cos(a), sin(a)) * randf_range(40, 140), "life": randf_range(0.5, 1.0)})
-		Sfx.play("caught")
-		escaped.emit(lane["idx"])
-
-	func _draw() -> void:
-		var font := ThemeDB.fallback_font
-		draw_set_transform(Vector2(randf_range(-1, 1), randf_range(-1, 1)) * _shake, 0.0, Vector2.ONE)
-		var r := Rect2(Vector2.ZERO, size)
-		draw_style_box(UIKit.box(BG, 14, 2, Color(lane["color"], 0.5)), r)
-		# the lantern: a warm radial falloff that flickers (walls only exist inside it)
-		var c := Vector2(size.x * 0.5, size.y * 0.56)
-		var flicker := 1.0 + sin(game.t * 17.0 + lane["idx"]) * 0.02 + randf_range(-0.015, 0.015)
-		var rx := 104.0 * flicker
-		var ry := 68.0 * flicker
-		var light := Color(1.0, 0.86, 0.6) if phase != "out" else Color(0.7, 1.0, 0.8)
-		light = light.lerp(Color(1, 0.3, 0.3), _flash)
-		for k in range(8, 0, -1):
-			var f := float(k) / 8.0
-			_oval(c, rx * (0.55 + f * 0.7), ry * (0.55 + f * 0.7), Color(light, 0.05 + (1.0 - f) * 0.12))
-		_oval(c, rx * 0.95, ry * 0.95, Color(light, 0.55))
-		_oval(c, rx * 0.7, ry * 0.7, Color(light.lightened(0.2), 0.35))
-		var xl := c.x - 52.0
-		var xr := c.x + 52.0
-		if phase == "walk" or phase == "back":
-			var speed_px := 150.0 / walk_time
-			var dir := 1.0 if phase == "walk" else -1.5
-			var y := c.y - ry - 30.0 + fposmod(t * speed_px * dir, 30.0)
-			while y < c.y + ry:
-				_wall(Rect2(xl - 8, y, 8, 22))
-				_wall(Rect2(xr, y, 8, 22))
-				y += 30.0
-		elif phase == "fork" or phase == "enter":
-			_draw_fork(font, c, rx, ry, xl, xr)
-		var bob := sin(game.t * 8.0) * 2.0 if phase == "walk" or phase == "enter" else 0.0
-		if phase == "enter":   # up to the chosen door and in
-			var k := minf(1.0, t / (ENTER_TIME * 0.8))
-			var door := {"left": Vector2(-80, -7), "middle": Vector2(0, -48), "right": Vector2(80, -7)}
-			c += (door.get(pending, Vector2.ZERO) as Vector2) * k
-		_oval(c + Vector2(0, 34), 22, 6, Color(0, 0, 0, 0.35))
-		draw_circle(c + Vector2(0, 8 + bob), 33.0, Color(lane["color"], 0.25))
-		if lane["tex"]:
-			draw_texture_rect(lane["tex"], Rect2(c + Vector2(-26, -18 + bob), Vector2(52, 52)), false)
-		draw_arc(c + Vector2(0, 8 + bob), 31.0, 0, TAU, 48, lane["color"].lightened(0.2), 3.0)
-		for sp in _sparkles:
-			draw_circle(sp["p"], 2.5, Color(1, 0.85, 0.3, sp["life"]))
-		# header pill + message pill
-		var keys := "" if not lane["human"] else "  %s / %s / %s" % [Controls.key_name(lane["slot"], "left"),
-			Controls.key_name(lane["slot"], "middle"), Controls.key_name(lane["slot"], "right")]
-		var head := "%s%s   room %d/%d   ♥%d" % [lane["name"], keys, mini(forks_passed + 1, FORKS), FORKS,
-			int(lane["spirit"].get("current_hp", 0))]
-		draw_style_box(UIKit.box(Color(0.05, 0.04, 0.12, 0.8), 10, 1, Color(1, 1, 1, 0.1)),
-			Rect2(6, 6, font.get_string_size(head, HORIZONTAL_ALIGNMENT_LEFT, -1, 13).x + 18, 22))
-		draw_rect(Rect2(10, 11, 4, 12), lane["color"])
-		draw_string(font, Vector2(18, 22), head, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, lane["color"].lightened(0.3))
-		if msg != "":
-			var mw := font.get_string_size(msg, HORIZONTAL_ALIGNMENT_LEFT, -1, 14).x + 24
-			draw_style_box(UIKit.box(Color(0.05, 0.04, 0.12, 0.85), 10), Rect2((size.x - mw) * 0.5, size.y - 28, mw, 22))
-			draw_string(font, Vector2(0, size.y - 12), msg, HORIZONTAL_ALIGNMENT_CENTER, size.x, 14, Color.WHITE)
-		if phase == "out" and place > 0:
-			var label: String = "🎉 %s!" % CompGame.ORDINAL[clampi(place - 1, 0, 5)]
-			draw_string_outline(font, Vector2(0, c.y - ry - 4), label, HORIZONTAL_ALIGNMENT_CENTER, size.x, 28, 6, Color.BLACK)
-			draw_string(font, Vector2(0, c.y - ry - 4), label, HORIZONTAL_ALIGNMENT_CENTER, size.x, 28, UIKit.GOLD)
-		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
-
-	func _oval(c: Vector2, rx: float, ry: float, col: Color) -> void:
-		var pts := PackedVector2Array()
-		for i in 36:
-			var a := TAU * float(i) / 36.0
-			pts.append(c + Vector2(cos(a) * rx, sin(a) * ry))
-		draw_colored_polygon(pts, col)
-
-	# A stone wall block: dark body with a faint lit top edge.
-	func _wall(r: Rect2) -> void:
-		draw_rect(r, WALL)
-		draw_rect(Rect2(r.position, Vector2(r.size.x, 2)), Color(1, 0.9, 0.7, 0.18))
-
-	# The crossroad: the far wall has a centre gap (middle path), the arms
-	# open left and right; hints appear per arm.
-	func _draw_fork(font: Font, c: Vector2, rx: float, ry: float, xl: float, xr: float) -> void:
-		var y_top := c.y - 36.0
-		var y_near := c.y + 16.0
-		_wall(Rect2(c.x - rx, y_top, (xl - 7.0) - (c.x - rx), 8))
-		_wall(Rect2(xr, y_top, (c.x + rx) - xr, 8))
-		_wall(Rect2(xl - 7, y_top - 22, 8, 22))
-		_wall(Rect2(xr, y_top - 22, 8, 22))
-		_wall(Rect2(c.x - rx, y_near, (xl - 7.0) - (c.x - rx), 8))
-		_wall(Rect2(xr, y_near, (c.x + rx) - xr, 8))
-		_wall(Rect2(xl - 7, y_near, 8, c.y + ry - y_near))
-		_wall(Rect2(xr, y_near, 8, c.y + ry - y_near))
-		var mid_y := (y_top + y_near) * 0.5 + 3.0
-		var spots := {"middle": Vector2(c.x, y_top - 12.0), "left": Vector2(c.x - 80.0, mid_y), "right": Vector2(c.x + 80.0, mid_y)}
-		for d in DIRS:
-			if shows(d):
-				_draw_hint(font, d, String(arms[d]), spots[d], y_top, y_near, xl, xr, c)
-			if hint == "candles" and phase == "fork":
-				var n: int = candles.get(d, 1)
-				for i in n:
-					var cp: Vector2 = spots[d] + Vector2((i - (n - 1) * 0.5) * 9.0, -16.0)
-					draw_rect(Rect2(cp.x - 2, cp.y, 4, 8), Color(0.95, 0.92, 0.8))
-					draw_circle(cp + Vector2(0, -2), 2.6 + sin(game.t * 14.0 + i) * 0.5, Color(1, 0.7, 0.25))
-
-	func _draw_hint(font: Font, dir: String, kind: String, p: Vector2, y_top: float, y_near: float, xl: float, xr: float, c: Vector2) -> void:
-		match kind:
-			"dead":
-				if dir == "middle":
-					draw_rect(Rect2(xl - 7, y_top - 22, (xr - xl) + 14, 7), BG)
-				else:
-					draw_rect(Rect2(c.x + (-91.0 if dir == "left" else 84.0), y_top, 7, y_near - y_top + 7), BG)
-			"trap":
-				for i in 3:
-					var sx := p.x - 12.0 + i * 12.0
-					draw_colored_polygon(PackedVector2Array([Vector2(sx - 4, p.y + 4), Vector2(sx + 4, p.y + 4), Vector2(sx, p.y - 6)]), Color(0.85, 0.15, 0.15))
-			"back":
-				draw_rect(Rect2(p.x - 2, p.y - 8, 4, 10), Color(0.35, 0.35, 0.4))
-				draw_colored_polygon(PackedVector2Array([Vector2(p.x - 6, p.y + 2), Vector2(p.x + 6, p.y + 2), Vector2(p.x, p.y + 10)]), Color(0.35, 0.35, 0.4))
-			"path":
-				var twinkle := 0.75 + 0.25 * sin(game.t * 9.0)
-				for k in range(4, 0, -1):
-					draw_circle(p, 5.0 + k * 3.0 * twinkle, Color(1, 0.8, 0.2, 0.08))
-				draw_string(font, Vector2(p.x - 8, p.y + 6), "★", HORIZONTAL_ALIGNMENT_LEFT, -1, int(16 * twinkle + 4), Color(1.0, 0.85, 0.3))
-
-# ── 3D (3D maps) ──────────────────────────────────────────────────────────────
-# Four dark panels (2×2). The spirit walks a stone path lit by its lantern;
-# at a room a wall with three doors slides in (hint markers over some), it
-# walks THROUGH the chosen door and what's behind it shows: right way,
-# treasure room, trap door, spikes or wrong way.
-const PANEL3 := Vector2(9.0, 6.0)
-const MARK3 := {"path": Color("ffd24d"), "trap": Color("ff4040"), "dead": Color("8a5ad0"), "back": Color("9a9aa8")}
-
-func _build_3d(v) -> void:
-	v.sky(Color("020204"), 0.05, 0.1)
-	var cols := 2 if lanes.size() <= 4 else 3
-	v.aim(Vector3(0, 25, 6), Vector3(0, 0, 0.3), 0.8 if cols == 2 else 1.08)   # the whole grid in view
-	for i in lanes.size():
-		var lane: Dictionary = lanes[i]
-		lane["panel"].visible = false   # the 2D panel keeps running the logic, unseen
-		var rows := ceili(lanes.size() / float(cols))
-		var o := Vector3((i % cols - (cols - 1) * 0.5) * 10.4, 0, (i / cols - (rows - 1) * 0.5) * 7.2)
-		lane["o3"] = o
-		v.box(Vector3(PANEL3.x, 0.1, PANEL3.y), Color("06060c"), o + Vector3(0, -0.06, 0))
-		for side in [[Vector3(PANEL3.x, 0.12, 0.12), Vector3(0, 0, -PANEL3.y / 2)], [Vector3(PANEL3.x, 0.12, 0.12), Vector3(0, 0, PANEL3.y / 2)],
-				[Vector3(0.12, 0.12, PANEL3.y), Vector3(-PANEL3.x / 2, 0, 0)], [Vector3(0.12, 0.12, PANEL3.y), Vector3(PANEL3.x / 2, 0, 0)]]:
-			v.box(side[0], lane["color"], o + side[1], true)
-		v.box(Vector3(2.0, 0.05, PANEL3.y - 0.4), Color("3a3646"), o)
-		var walls: Array = []
-		for w in 7:
-			for sx in [-1.0, 1.0]:
-				walls.append(v.box(Vector3(0.45, 1.1, 0.75), Color("2c2a3a"), o + Vector3(sx * 1.25, 0.55, -2.7 + w * 0.9)))
-		lane["walls3"] = walls
-		var dw := Node3D.new()
-		v.world.add_child(dw)
-		v.box(Vector3(7.6, 1.6, 0.4), Color("2c2a3a"), Vector3(0, 0.8, 0), false, dw)
-		var doors := {}
-		for a in 3:
-			var d: String = DIRS3[a]
-			var fx := (a - 1) * 2.4
-			v.box(Vector3(1.3, 1.5, 0.45), Color("6a4a2a"), Vector3(fx, 0.76, 0.02), false, dw)
-			var gap: MeshInstance3D = v.box(Vector3(0.95, 1.25, 0.5), Color("0a0a10"), Vector3(fx, 0.68, 0.03), true, dw)
-			var mark: MeshInstance3D = v.box(Vector3(0.45, 0.45, 0.2), Color.WHITE, Vector3(fx, 1.8, 0.15), true, dw)
-			doors[d] = {"gap": gap, "mark": mark}
-		dw.visible = false
-		lane["dw3"] = dw
-		var pl = lane["panel"]
-		# the room's clue along the bottom of the panel (clear of the name tag)
-		v.tag(o + Vector3(0, 0, PANEL3.y / 2 - 0.55), func(): return pl.clue if pl.phase == "fork" and pl.hint != "marks" else "", Color("ffe9a8"), 0.0, 13 if lanes.size() > 4 else 15)
-		for a2 in 3:
-			var d2: String = DIRS3[a2]
-			v.tag(doors[d2]["gap"], func(): return "🕯".repeat(int(pl.candles.get(d2, 1))) if pl.phase == "fork" and pl.hint == "candles" else "",
-				Color("ffcf70"), 1.1, 15)
-		lane["doors3"] = doors
-		lane["n3"] = v.spirit(lane["tex"], lane["color"], o + Vector3(0, 0, 1.6), 0.034, true)
-		lane["lamp3"] = v.lamp(Color("ffc870"), o + Vector3(0, 2.2, 1.6), 2.6, 5.0)
-		lane["ph3"] = "walk"
-		lane["pt3"] = 0.0
-		var l := lane
-		v.tag(o + Vector3(0, 0, -PANEL3.y / 2), func():
-			var p = l["panel"]
-			return "%s %s — room %d / %d" % [l["name"], key_hint(l, "left").replace("]", "/" + Controls.key_name(l["slot"], "middle") + "/" + Controls.key_name(l["slot"], "right") + "]") if l["human"] else "(CPU)",
-				mini(p.forks_passed + 1, p.FORKS), p.FORKS] if p.phase != "out" else "%s — out! 🎉" % l["name"],
-			lane["color"].lightened(0.25), 0.6, 16)
-
-const DIRS3 := ["left", "middle", "right"]
-
-func _update_3d(v, delta: float) -> void:
+func _tick(delta: float) -> void:
+	_star["t"] += delta
+	_star["shine"] = clampf((_star["t"] - GLOW_AT) / 4.0, 0.0, 1.0)
 	for lane in lanes:
-		var p = lane["panel"]
-		var o: Vector3 = lane["o3"]
+		for k in ["stun", "immune", "rest", "swing"]:
+			lane[k] = maxf(0.0, lane[k] - delta)
+		if lane["stun"] > 0.0:
+			continue
+		if not lane["human"] and lane["rest"] <= 0.0 and randf() < delta * 5.0 and not _in_reach(lane).is_empty():
+			_attack(lane)
+		_walk(lane, delta)
+
+# Who a punch would hit: right in front, within arm's reach, no wall between.
+func _in_reach(lane: Dictionary) -> Array:
+	var dist := _distances(lane["cell"])
+	var ahead := Vector2(STEP[lane["look"]])
+	return lanes.filter(func(l):
+		if l == lane or l["immune"] > 0.0 or mini(dist[_id(l["cell"])], dist[_id(l["to"])]) > 1:
+			return false
+		var way := _pos(l) - _pos(lane)
+		var to := Vector2(way.x, way.z) / CELL
+		return to.dot(ahead) > -0.2 and to.dot(ahead) < 1.15 and absf(to.cross(ahead)) < 0.45)
+
+func _attack(lane: Dictionary) -> void:
+	if lane["rest"] > 0.0 or lane["stun"] > 0.0:
+		return
+	lane["rest"] = REST
+	lane["swing"] = 0.35
+	lane["punch"] = lane["look"]      # (it may turn while the glove is out)
+	lane["arm"] = 0.6 if _open[_id(lane["cell"])][lane["look"]] or lane["to"] != lane["cell"] else 0.1
+	Sfx.play("whoosh")
+	for l in _in_reach(lane):
+		l["stun"] = lane["power"] * l["tough"]
+		l["immune"] = l["stun"] + SAFE
+		l["hurt"] = 0.6
+		stage.burst(_pos(l) + Vector3(0, 0.8, 0), Color("ffe23a"), 12, 6.0)
+		stage.pop(l["n3"], "STUNNED!", Color("ffe23a"), 3.4, 0.9, 22)
+		Sfx.play("hit")
+
+func _walk(lane: Dictionary, delta: float) -> void:
+	lane["tap"] = maxf(0.0, lane["tap"] - delta)
+	var wish := _wish(lane) if lane["human"] else -1
+	if wish >= 0:
+		lane["look"] = wish
+	if lane["to"] != lane["cell"]:
+		# turning round halfway
+		if wish >= 0 and wish == (lane["dir"] + 2) % 4:
+			var back: Vector2i = lane["cell"]
+			lane["cell"] = lane["to"]
+			lane["to"] = back
+			lane["k"] = 1.0 - lane["k"]
+			lane["dir"] = wish
+		lane["k"] += lane["speed"] * delta
+		if lane["k"] < 1.0:
+			return
+		lane["cell"] = lane["to"]
+		lane["seen"][lane["cell"]] = int(lane["seen"].get(lane["cell"], 0)) + 1
+		if _star["cell"] == lane["cell"]:
+			_find(lane)
+		lane["k"] -= 1.0
+	if not lane["human"]:
+		wish = _cpu_way(lane)
+	if wish < 0 or not _open[_id(lane["cell"])][wish]:
+		lane["k"] = 0.0
+		return
+	lane["dir"] = wish
+	lane["look"] = wish
+	lane["to"] = lane["cell"] + STEP[wish]
+	lane["tap"] = 0.0
+	if wish % 2 == 1:
+		lane["face_r"] = wish == 3
+
+func _find(lane: Dictionary) -> void:
+	lane["stars"] += 1
+	result_value = maxf(result_value, lane["stars"])
+	stage.pop(lane["n3"], "+1 ★", GOLD.lightened(0.3), 3.4, 1.0, 28)
+	stage.burst(lane["n3"].position + Vector3(0, 1, 0), Color("ffe23a"), 14)
+	Sfx.play("collect")
+	if _star.get("n3"):
+		_star["n3"].queue_free()
+	_new_star()
+	_star["n3"] = _star_node(stage, _at(Vector2(_star["cell"])))
+
+# The way a human wants to go: the newest button they hold that isn't a wall,
+# or one they just tapped, or towards the mouse.
+func _wish(lane: Dictionary) -> int:
+	var at: int = _id(lane["cell"])
+	var moving: bool = lane["to"] != lane["cell"]
+	var held := range(4).filter(func(d): return is_held(lane, KEYS[d]))
+	if held.has(lane["last"]) and (moving or _open[at][lane["last"]]):
+		return lane["last"]
+	for d in held:
+		if not moving and _open[at][d]:
+			return d
+	if lane["tap"] > 0.0:
+		return lane["last"]
+	if held.is_empty() and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) and get_viewport().gui_get_hovered_control() == self \
+			and lanes.filter(func(l): return l["human"]).size() == 1:
+		var to: Vector3 = stage.point_at(get_local_mouse_position()) - _pos(lane)
+		var order := [3 if to.x > 0.0 else 1, 2 if to.z > 0.0 else 0]
+		if absf(to.z) > absf(to.x):
+			order.reverse()
+		for d in order:
+			if (moving or _open[at][d]) and absf(to.x if d % 2 else to.z) > 0.8:
+				return d
+	return -1
+
+func _on_action(lane: Dictionary, action: String) -> void:
+	if action == "attack":
+		_attack(lane)
+		return
+	lane["last"] = KEYS.find(action)
+	lane["tap"] = 0.3
+
+func _gui_input(_ev: InputEvent) -> void:
+	pass      # (the mouse is read in _wish)
+
+# CPUs explore: somewhere new if they can, not straight back. They have a bit
+# of a nose for stars, and go right to one they can see.
+func _cpu_way(lane: Dictionary) -> int:
+	var c: Vector2i = lane["cell"]
+	var ways := range(4).filter(func(d): return _open[_id(c)][d])
+	var near := _steps(c)
+	var shining: bool = _star["shine"] > 0.5
+	if near * CELL <= lane["light"] or (shining and randf() < 0.9) or randf() < lane["nose"]:
+		for d in ways:
+			if _steps(c + STEP[d]) < near:
+				return d
+	var best := -1
+	var low := INF
+	for d in ways:
+		var cost: float = int(lane["seen"].get(c + STEP[d], 0)) * 2.0 + randf() + (1.5 if d == (lane["dir"] + 2) % 4 else 0.0)
+		if cost < low:
+			low = cost
+			best = d
+	return best
+
+# ── 3D ────────────────────────────────────────────────────────────────────────
+var _maze3: Node3D
+var _dark: ShaderMaterial
+var _dark_now := 1.0
+
+func _at(c: Vector2) -> Vector3:
+	return MID + Vector3((c.x - (COLS - 1) * 0.5) * CELL, 0, (c.y - (ROWS - 1) * 0.5) * CELL)
+
+func _pos(lane: Dictionary) -> Vector3:
+	return _at(Vector2(lane["cell"]).lerp(Vector2(lane["to"]), clampf(lane["k"], 0.0, 1.0)))
+
+func _build_3d(s) -> void:
+	_build_hall(s)
+	var sh := Shader.new()
+	sh.code = DARKNESS
+	_dark = ShaderMaterial.new()
+	_dark.shader = sh
+	_dark.render_priority = 20      # over the maze and the spirits
+	var q := MeshInstance3D.new()
+	var pm := PlaneMesh.new()
+	pm.size = Vector2(COLS * CELL + 1.0, ROWS * CELL + 1.9)
+	q.mesh = pm
+	q.material_override = _dark
+	q.position = MID + Vector3(0, 0.02, -0.45)
+	s.world.add_child(q)
+	for lane in lanes:
+		add_spirit(s, lane, _pos(lane), 0.4 * _zoom, false, 2.7 * _zoom, 14)
+		lane["fist3"] = _glove(s)
+	_build_maze(s)
+
+# The hall the maze stands in: dark flagstones, and a stone border with a gold
+# line and a lantern on each corner. The border is drawn over the darkness.
+func _build_hall(s) -> void:
+	s.env.background_color = Color("120d26")
+	for x in 14:
+		for z in 9:
+			s.patch(Vector2(4.1, 4.1), Color("221a45").lerp(Color("2d2359"), randf()), Vector3((x - 6.5) * 4.3, -0.1, (z - 4.6) * 4.3))
+	var w := COLS * CELL * 0.5 + 0.25
+	var h := ROWS * CELL * 0.5 + 0.25
+	for layer in [[1.5, 1.0, Color("2a2056"), 0.5, 30], [1.5, 0.12, Color("5a4aa8"), 1.05, 31], [0.22, 0.12, GOLD, 1.12, 32]]:
+		for side in [-1.0, 1.0]:
+			for along in [true, false]:
+				var sz := Vector3((w + 1.5) * 2.0, layer[1], layer[0]) if along else Vector3(layer[0], layer[1], h * 2.0)
+				if layer[4] == 32:      # the gold line joins up at the corners
+					sz = Vector3(w * 2.0 + 1.72, layer[1], layer[0]) if along else Vector3(layer[0], layer[1], h * 2.0 + 1.3)
+				var at := Vector3(0, layer[3], side * (h + 0.75)) if along else Vector3(side * (w + 0.75), layer[3], 0)
+				_over(s.box(sz, layer[2], MID + at, true), layer[4])
+	for x in [-1.0, 1.0]:
+		for z in [-1.0, 1.0]:
+			var at := MID + Vector3(x * (w + 0.75), 0, z * (h + 0.75))
+			_over(s.glow(4.0, Color("8a4a12"), at + Vector3(0, 1.2, 0)), 33)
+			_over(s.box(Vector3(1.0, 0.9, 1.0), INK, at + Vector3(0, 1.6, 0), true), 34)
+			_over(s.ball(0.62, Color("ffb838"), at + Vector3(0, 2.2, 0), true), 35)
+			_over(s.ball(0.34, Color("fff0b8"), at + Vector3(0, 2.6, 0), true), 36)
+
+func _over(m: MeshInstance3D, order: int) -> void:
+	var mt: StandardMaterial3D = m.material_override
+	mt.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mt.render_priority = order
+
+func _glove(s) -> Node3D:
+	var n := Node3D.new()
+	n.scale = Vector3.ONE * _zoom
+	s.world.add_child(n)
+	s.ball(0.56, INK, Vector3(0, -0.1, 0), true, n)
+	s.ball(0.46, Color("e5323c"), Vector3(0, 0.15, 0), true, n)
+	s.ball(0.16, Color("ff9a9a"), Vector3(-0.15, 0.6, -0.1), true, n)
+	n.visible = false
+	return n
+
+func _build_maze(s) -> void:
+	_maze3 = Node3D.new()
+	s.world.add_child(_maze3)
+	var base := Color("46398a")       # purple stone
+	var top := Color("9c8bef")
+	var floor_a := Color("cfc2a8")
+	s.patch(Vector2(COLS, ROWS) * CELL, floor_a, MID, 0, _maze3)
+	for i in COLS * ROWS:
+		if (i % COLS + i / COLS) % 2:
+			s.patch(Vector2(CELL, CELL), floor_a.darkened(0.07), _at(Vector2(i % COLS, i / COLS)), 1, _maze3)
+	# walls, each straight run in one piece
+	for d in [0, 1]:                      # 0: along x, 1: along z
+		var lines := ROWS if d == 0 else COLS
+		var length := COLS if d == 0 else ROWS
+		for line in lines + 1:
+			var start := -1
+			for k in length + 1:
+				var c := Vector2i(k, line) if d == 0 else Vector2i(line, k)
+				var shut: bool = k < length and (line == 0 or line == lines or not _open[_id(c)][d])
+				if shut and start < 0:
+					start = k
+				elif not shut and start >= 0:
+					var mid := (start + k) * 0.5 - 0.5
+					var at := _at(Vector2(mid, line - 0.5) if d == 0 else Vector2(line - 0.5, mid))
+					var span := (k - start) * CELL + WALL_W
+					var sz := Vector3(span, WALL_H, WALL_W) if d == 0 else Vector3(WALL_W, WALL_H, span)
+					s.box(sz, base, at + Vector3(0, WALL_H * 0.5, 0), true, _maze3)
+					s.box(Vector3(sz.x, 0.1, sz.z), top, at + Vector3(0, WALL_H + 0.03 + d * 0.01, 0), true, _maze3)
+					start = -1
+	_star["n3"] = _star_node(s, _at(Vector2(_star["cell"])))
+
+func _star_node(s, at: Vector3) -> Node3D:
+	var n := Node3D.new()
+	n.position = at
+	n.scale = Vector3.ONE * _zoom
+	_maze3.add_child(n)
+	s.glow(1.5, Color("b08a20"), Vector3(0, 0.05, 0), true, n)
+	var spin := Node3D.new()
+	spin.position.y = 0.9
+	spin.rotation.x = 0.55             # leans back, towards the camera
+	n.add_child(spin)
+	for layer in [[1.25, INK, 0.0], [0.95, Color("ffd92e"), 0.06], [0.5, Color("fff6b0"), 0.12]]:
+		var st := SurfaceTool.new()
+		st.begin(Mesh.PRIMITIVE_TRIANGLES)
+		for k in 10:
+			st.add_vertex(Vector3.ZERO)
+			for j in [k, k + 1]:
+				var r: float = layer[0] * (1.0 if j % 2 == 0 else 0.48)
+				st.add_vertex(Vector3(sin(j * TAU / 10.0) * r, 0, -cos(j * TAU / 10.0) * r))
+		var m := MeshInstance3D.new()
+		m.mesh = st.commit()
+		m.material_override = s.mat(layer[1], true)
+		m.material_override.cull_mode = BaseMaterial3D.CULL_DISABLED
+		m.position.y = layer[2]
+		spin.add_child(m)
+	return n
+
+func _update_3d(s, delta: float) -> void:
+	# pitch dark while hunting; the lights come on at the end
+	_dark_now = move_toward(_dark_now, 0.0 if ended else 1.0, delta * 1.6)
+	_dark.set_shader_parameter("dark", _dark_now)
+	var lights := PackedVector3Array()
+	for lane in lanes:
 		var n: Node3D = lane["n3"]
-		var dw: Node3D = lane["dw3"]
-		lane["pt3"] += delta
-		var scroll := 0.0
-		# follow the panel's phase, adding the walk-through-the-door beat
-		if p.phase == "fork" and lane["ph3"] != "doors":
-			lane["ph3"] = "doors"
-			lane["pt3"] = 0.0
-			dw.visible = true
-			dw.position = o + Vector3(0, 0, -2.6)
-			for d in DIRS3:
-				var kind: String = p.arms.get(d, "dead")
-				lane["doors3"][d]["gap"].material_override = v.mat(Color("0a0a10"), true)
-				lane["doors3"][d]["mark"].material_override = v.mat(MARK3[kind], true)
-				lane["doors3"][d]["mark"].visible = p.revealed.get(d, false)
-		elif p.phase == "enter" and lane["ph3"] == "doors":
-			lane["ph3"] = "through"   # a door was picked: walk to it and through
-			lane["pt3"] = 0.0
-			var kind2: String = p.arms.get(p.last_pick, "dead")
-			lane["doors3"][p.last_pick]["gap"].material_override = v.mat(MARK3[kind2], true)
-		match lane["ph3"]:
-			"doors":
-				for d in DIRS3:   # this room's clue: marks, a peek, a glow…
-					lane["doors3"][d]["mark"].visible = p.shows(d)
-				dw.position.z = lerpf(o.z - 2.6, o.z - 1.4, minf(1.0, lane["pt3"] / 0.6))
-				scroll = 2.2 * (1.0 - minf(1.0, lane["pt3"] / 0.6))
-			"through":
-				var door_x: float = o.x + (DIRS3.find(p.last_pick) - 1) * 2.4
-				if p.t < p.ENTER_TIME * 0.5:
-					n.position.x = lerpf(n.position.x, door_x, minf(1.0, delta * 6.0))
-					n.position.z = lerpf(n.position.z, dw.position.z + 0.4, minf(1.0, delta * 6.0))
-				else:
-					n.position.z -= delta * 2.0
-					n.scale = Vector3.ONE * maxf(0.05, 1.0 - (p.t - p.ENTER_TIME * 0.5) * 2.2)
-					if p.msg.begins_with("🕳"):
-						n.position.y -= delta * 3.0
-				if p.phase != "enter":   # through: show what was behind the door
-					v.pop(o + Vector3(0, 0, PANEL3.y / 2 - 0.9), p.msg, Color("ffd24d") if p.phase == "walk" else Color("ff9a9a"), 1.8, 1.1, 13 if lanes.size() > 4 else 16)
-					if p.msg.begins_with("💥"):
-						lane["lamp3"].light_color = Color("ff5050")
-					elif p.msg.begins_with("💰"):
-						lane["lamp3"].light_color = Color("ffe070")
-					n.scale = Vector3.ONE
-					n.position = o + Vector3(0, 0, 1.6)
-					lane["ph3"] = "walk"
-					lane["pt3"] = 0.0
-					if p.phase == "walk":
-						dw.visible = false
-			"walk":
-				scroll = 2.2 if p.phase == "walk" else (-2.4 if p.phase == "back" else 0.0)
-				if dw.visible:
-					dw.position.z += delta * scroll
-					if absf(dw.position.z - o.z) > 2.8:
-						dw.visible = false
-				if lane["pt3"] > 0.6:
-					lane["lamp3"].light_color = Color("ffc870") if p.phase != "out" else Color("b0ffc8")
-		for w in lane["walls3"]:
-			w.position.z += delta * scroll
-			if w.position.z > o.z + 3.0:
-				w.position.z -= 6.3
-			elif w.position.z < o.z - 3.3:
-				w.position.z += 6.3
-			w.visible = not dw.visible or w.position.z > dw.position.z + 0.5
-		if scroll != 0.0:
-			n.position.y = absf(sin(t * 8.0 + lane["idx"])) * 0.12
-		lane["lamp3"].position = n.position + Vector3(0, 2.2, 0)
-		lane["lamp3"].light_energy = 2.5 + sin(t * 17.0 + lane["idx"]) * 0.3 + randf() * 0.2
+		var at := _pos(lane)
+		n.position = at
+		s.sprite_of(n).flip_h = lane["face_r"]
+		s.set_height(n, absf(sin(t * 12.0)) * 0.25 if lane["to"] != lane["cell"] else 0.0)
+		# a punch: the glove shoots out in front and the spirit leans into it
+		var sw: float = sin(lane["swing"] / 0.35 * PI)
+		var ahead := Vector3(STEP[lane["punch"]].x, 0, STEP[lane["punch"]].y)
+		lane["fist3"].visible = lane["swing"] > 0.0
+		lane["fist3"].position = s.toward(at + ahead * CELL * (0.25 + sw * lane["arm"]) + Vector3(0, 0.6, 0), 1.5)
+		n.position += ahead * sw * 0.35 * _zoom
+		s.squash(n, Vector2.ONE if lane["stun"] <= 0.0 else Vector2(1.15, 0.7))
+		if lane["stun"] > 0.0:
+			n.position.x += sin(t * 40.0) * 0.07
+		lights.append(Vector3(at.x, at.z - 0.5 * _zoom, lane["light"] * (1.0 + sin(t * 9.0 + lane["idx"] * 2.0) * 0.015)))
+	var p: Vector3 = _star["n3"].position
+	lights.append(Vector3(p.x, p.z - 0.4, _star["shine"] * (1.7 + sin(t * 4.0) * 0.2) * _zoom))
+	# (hidden until somebody's light reaches it: its tip would stick out at the edge)
+	_star["n3"].visible = ended or _star["shine"] > 0.0 or lanes.any(func(l): return _pos(l).distance_to(p) < l["light"] + 1.2 * _zoom)
+	_star["n3"].get_child(1).rotation.y = sin(t * 2.5) * 0.35
+	while lights.size() < 12:
+		lights.append(Vector3.ZERO)
+	_dark.set_shader_parameter("lights", lights)
+
+func _draw_hud(_c: Control) -> void:
+	var msg := "THE STAR IS SHINING!" if _star["shine"] > 0.0 else "FIND THE STAR!"
+	for lane in lanes:      # the attack button filling up again, under your spirit
+		if lane["human"]:
+			var ready: float = 1.0 - lane["rest"] / REST
+			stage.meter(_c, stage.screen(_pos(lane)) + Vector2(0, 14), 40, 7, ready, Color("ff5a4a") if ready >= 1.0 else Color("8a8aa0"))
+	_plate(msg, Vector2(size.x * 0.5, size.y - 22), 18, Color("ffe23a"), GOLD)

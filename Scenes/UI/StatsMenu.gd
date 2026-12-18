@@ -79,6 +79,8 @@ func _build() -> void:
 	mid.add_child(stats_col)
 	for key in ["H", "A", "D", "S"]:
 		stats_col.add_child(_make_stat_row(key))
+	_exp_holder = VBoxContainer.new()
+	stats_col.add_child(_exp_holder)
 
 	# Ability
 	_ability_lbl = Label.new()
@@ -149,7 +151,11 @@ func _make_stat_row(key: String) -> Control:
 	return row
 
 # ─── Populate for a spirit ────────────────────────────────────────────────────
+var _exp_holder: VBoxContainer
+
 func show_spirit(s: Dictionary) -> void:
+	UIKit.clear(_exp_holder)
+	_exp_holder.add_child(UIKit.exp_row(s, 16, 10))
 	_name_lbl.text = "%s  %s" % [s.get("name", "?"), SpiritsData.star_text(s.get("stars", 0))]
 	_type_lbl.text = "[%s]" % SpiritsData.type_text(s)
 	_type_lbl.add_theme_color_override("font_color", SpiritsData.type_color(s.get("type", "")))

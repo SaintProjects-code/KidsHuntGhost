@@ -68,6 +68,9 @@ static func run(battle: Control, setup: Dictionary, idx: int) -> bool:
 	if bool(GameData.map_info(GameState.active_map).get("view_3d", false)):
 		preload("res://Scenes/UI/Battle/BattleArena.gd").board_ui_shown(battle.get_tree(), false)
 		await preload("res://Scenes/UI/Battle/VsBanner.gd").play(battle.get_tree(), setup)
+	var board := battle.get_tree().current_scene
+	if not setup.has("place") and board and board.has_method("battle_place"):
+		setup["place"] = board.battle_place(idx)
 	battle.present(setup)
 	UIManager.open(battle)
 	var won: bool
@@ -81,7 +84,14 @@ static func run(battle: Control, setup: Dictionary, idx: int) -> bool:
 	if foe >= 0:
 		GameState.record_battle(foe, not won)
 		GameState._stat(idx if won else foe, "clash_wins")
-	await grant_stars(battle, idx, setup.get("team", []))
+	battle.take_star_credits()   # (KO credits no longer matter: battles give EXP)
+	for mon in setup.get("team", []):
+		if GameState.players[idx].team.has(mon) or GameState.players[idx].pc.has(mon):
+			SpiritsProgressionSystem.add_battles(idx, mon)
+	if foe >= 0:
+		for mon in setup.get("opp", []):
+			if GameState.players[foe].team.has(mon):
+				SpiritsProgressionSystem.add_battles(foe, mon)
 	return won
 
 # Stars earned in battle go to the real spirits (a 3-star spirit pops the

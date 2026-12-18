@@ -49,6 +49,8 @@ func setup(map, camera_2d: Camera2D, tokens: Array, options: Dictionary = {}) ->
 	for token in tokens:
 		_tokens_3d.append(_make_token(token))
 	_build_bushes()
+	if String(options.get("theme", "")) == "fall":
+		preload("res://Scenes/Board/View3D/FallTheme.gd").new()._apply(self)
 	_build_overlay()
 	_sync()
 
@@ -131,6 +133,10 @@ func _sync() -> void:
 
 func _to_3d(world: Vector2, height: float) -> Vector3:
 	return Vector3(world.x / TILE_PX, height, world.y / TILE_PX)
+
+# Is this 2D map spot on a city's streets or pavement?
+func is_paved(world: Vector2) -> bool:
+	return _builder.is_paved(world)
 
 func _copy_token(from: AnimatedSprite2D, to: AnimatedSprite3D) -> void:
 	to.position = _to_3d(from.global_position, _builder.surface_height(from.global_position) + FEET_LIFT)

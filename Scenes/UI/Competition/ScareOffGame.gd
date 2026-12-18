@@ -1,175 +1,173 @@
 extends CompGame
-## 😱 Scare-Off (NEW) — a button-mash race. Each spirit faces a pumpkin-headed
-## scarecrow; MASH your ACTION key (or click your lane) to puff up and fill the
-## fright meter. It drains if you stop. Fill it first and BOO! — the scarecrow
-## runs for it. ATK = how much each press scares, DEF = how slowly the meter
-## drains. 12 seconds, then the fullest meter wins.
+## 😱 Scare-Off — a scarecrow creeps up on each spirit. Under your spirit is a
+## row of 4 buttons: press them in order to push it back; finish the row
+## and a new one appears. A wrong
+## button freezes you for a moment. It gets braver every second; if it reaches
+## you, you're out.
+## ATK = how hard each press pushes, DEF = how slowly it creeps,
+## HP = how full your courage starts, SPD = a shorter freeze after a mistake.
 
-const GOAL := 100.0
-const DRAIN := 7.0           # meter lost per second
-const TIME_LIMIT := 12.0
+const FULL := 100.0
+const BUTTONS := ["action", "left", "middle", "right"]
+const SHOWN := 4               # buttons in the row
 
 func _init_game() -> void:
-	record_key = "scare_off"
-	record_lower_better = true   # fastest BOO
-	layout = Layout.COLUMNS
-	how_to = "MASH your key to puff up and fill the fright meter. Fill it first — BOO!"
-	custom_minimum_size = Vector2(640, 440)
+	record_key = "scare_off_2"
+	uses = BUTTONS.duplicate()
+	pad_names = {"action": "★"}
+	how_to = "Press the buttons in your row, in order, to scare the scarecrow back!\nA wrong button freezes you — if it reaches you, you're out."
 	for lane in lanes:
-		var atk := int(lane["spirit"].get("atk", 2))
-		lane.merge({
-			"meter": 0.0, "power": 3.0 + atk * 0.6,
-			"drain": DRAIN * (1.25 - int(lane["spirit"].get("def", 2)) * 0.07),   # DEF 1 → ×1.18 … 6 → ×0.83
-			"done_t": -1.0, "pulse": 0.0,
-			"run_x": 0.0, "boo_t": 0.0,
-			# CPU masher: presses per second with a little rhythm wobble
-			"rate": randf_range(6.0, 9.0), "next": randf_range(0.05, 0.2),
-		})
+		var s: Dictionary = lane["spirit"]
+		lane.merge({"guard": 58.0 + int(s.get("hp_stat", 3)) * 4.0, "power": 5.0 + int(s.get("atk", 3)) * 0.3,
+			"creep": 1.1 - int(s.get("def", 3)) * 0.035, "pulse": 0.0, "seq": [], "at": 0, "lock": 0.0, "bad": 0.0,
+			"freeze": 0.65 - int(s.get("spd", 3)) * 0.06,
+			"rate": randf_range(3.8, 5.2), "sure": randf_range(0.88, 0.96), "next": randf_range(0.3, 0.6)})
+		_new_row(lane)
+		lane["hearts"] = 1
+
+func status(lane: Dictionary) -> String:
+	return "%d%%" % int(lane["guard"])
+
+func score(lane: Dictionary) -> float:
+	return lane["guard"]
+
+func keys_text(lane: Dictionary) -> String:
+	return "press the row:  " + " ".join(BUTTONS.map(func(a): return btn(lane, a)))
+
+# A fresh row of buttons (no button twice in a row).
+func _new_row(lane: Dictionary) -> void:
+	var seq := []
+	for k in SHOWN:
+		seq.append(BUTTONS.filter(func(b): return seq.is_empty() or b != seq[-1]).pick_random())
+	lane["seq"] = seq
+	lane["at"] = 0
 
 func _tick(delta: float) -> void:
-	for lane in lanes:
+	for lane in survivors():
 		lane["pulse"] = maxf(0.0, lane["pulse"] - delta * 6.0)
-		if lane["done_t"] >= 0.0:
-			lane["boo_t"] += delta
-			lane["run_x"] += delta * 520.0   # the scarecrow flies up and away
-			continue
-		lane["meter"] = maxf(0.0, lane["meter"] - lane["drain"] * delta)
+		lane["lock"] = maxf(0.0, lane["lock"] - delta)
+		lane["bad"] = maxf(0.0, lane["bad"] - delta * 3.0)
+		lane["guard"] -= (13.0 + t * 0.85) * lane["creep"] * delta
 		if not lane["human"]:
 			lane["next"] -= delta
 			if lane["next"] <= 0.0:
 				lane["next"] = 1.0 / (lane["rate"] * randf_range(0.8, 1.2))
-				_press(lane)
-	var all_done := one_left(lanes.filter(func(l): return l["done_t"] < 0.0).size())
-	if all_done or t > TIME_LIMIT:
-		var winner := _lane_by_idx(ranks()[0])
-		result_value = float(winner["done_t"]) if winner["done_t"] >= 0.0 else 0.0
-		finish()
+				var right: String = lane["seq"][lane["at"]]
+				_on_action(lane, right if randf() < lane["sure"] else BUTTONS.filter(func(b): return b != right).pick_random())
+		if lane["guard"] <= 0.0:
+			lane["guard"] = 0.0
+			stage.pop(lane["n3"], "GOTCHA!", Color("ff8a20"), 7.5, 1.3, 30)
+			knock_out(lane)
+	result_value = floorf(t)
 
-func _press(lane: Dictionary) -> void:
-	if lane["done_t"] >= 0.0:
-		return
-	lane["meter"] = minf(GOAL, lane["meter"] + lane["power"])
+func _push(lane: Dictionary) -> void:
+	lane["guard"] = minf(FULL, lane["guard"] + lane["power"])
 	lane["pulse"] = 1.0
 	if lane["human"]:
-		Sfx.play("pop", 0.7 + lane["meter"] / GOAL * 0.8, -6.0)
-	if lane["meter"] >= GOAL:
-		lane["done_t"] = t
-		Sfx.play("boo")
+		Sfx.play("pop", 0.7 + lane["guard"] / FULL * 0.8, -8.0)
 
 func _on_action(lane: Dictionary, action: String) -> void:
-	if action == "action":
-		_press(lane)
+	if lane["lock"] > 0.0 or not BUTTONS.has(action):
+		return
+	if action == lane["seq"][lane["at"]]:
+		lane["at"] += 1
+		_push(lane)
+		if lane["at"] >= SHOWN:
+			_new_row(lane)
+	else:      # wrong one: frozen for a moment
+		lane["lock"] = lane["freeze"]
+		lane["bad"] = 1.0
+		lane["hurt"] = 0.5
+		stage.pop(lane["n3"], "OOPS!", Color("ff6a6a"), 4.6, 0.6, 20)
+		if lane["human"]:
+			Sfx.play("hit", 1.3, -6.0)
 
-# Finished first, then by fullest meter.
-func ranks() -> Array:
-	var sorted := lanes.duplicate()
-	sorted.sort_custom(func(a, b):
-		var da: bool = a["done_t"] >= 0.0
-		var db: bool = b["done_t"] >= 0.0
-		if da and db:
-			return a["done_t"] < b["done_t"]
-		if da != db:
-			return da
-		return a["meter"] > b["meter"])
-	return sorted.map(func(l): return l["idx"])
+# ── 3D ────────────────────────────────────────────────────────────────────────
+const NEAR := 3.6
+const FAR := -7.5
 
-func result_text() -> String:
-	var best := _lane_by_idx(ranks()[0])
-	if best["done_t"] >= 0.0:
-		return "😱 %s scares it off in %.1fs!" % [best["name"], best["done_t"]]
-	return "😱 %s was scariest!" % best["name"]
-
-func keys_text(lane: Dictionary) -> String:
-	return "MASH %s (or click your column fast)" % Controls.key_name(lane["slot"], "action")
-
-func _draw_game() -> void:
+func _build_3d(s) -> void:
+	s.ground(place, 0.4)
+	var gap := minf(40.0 / lanes.size(), 9.5)
 	for i in lanes.size():
 		var lane: Dictionary = lanes[i]
-		var r := lane_rect(i)
-		var fill: float = lane["meter"] / GOAL
-		var cx := r.get_center().x - 14.0
-		# dusk sky reddens as the fright builds
-		lane_card(lane, r, Color("2a1236").lerp(Color("4a0f1a"), fill), Color("8a3a1a").lerp(Color("c2401a"), fill))
-		draw_circle(Vector2(cx, r.end.y), r.size.x * 0.7, Color(1, 0.6, 0.2, 0.06))
-		grad_rect(Rect2(r.position.x + 4, r.end.y - 34, r.size.x - 8, 30), Color(0.16, 0.08, 0.04), Color(0.08, 0.04, 0.02))
-		for k in 4:   # pumpkins in the patch
-			draw_circle(Vector2(r.position.x + 16 + k * (r.size.x - 50) / 3.0, r.end.y - 16), 6, Color(0.9, 0.45, 0.1, 0.7))
-		# the scarecrow near the top: trembles, then flies off
-		var sy: float = r.position.y + 110.0 - lane["run_x"]
-		if sy > r.position.y - 60:
-			var base := Vector2(cx, sy) + Vector2(randf_range(-1, 1), 0) * fill * 6.0
-			draw_line(base + Vector2(0, -4), base + Vector2(0, 34), Color(0.5, 0.33, 0.16), 4.0)
-			draw_line(base + Vector2(-24, 8), base + Vector2(24, 8), Color(0.5, 0.33, 0.16), 4.0)
-			glow(base + Vector2(0, -22), 16, Color(1, 0.6, 0.2, 0.5 + fill * 0.5), 4)
-			draw_circle(base + Vector2(0, -22), 18, Color(0.95, 0.5, 0.1))
-			draw_circle(base + Vector2(-6, -27), 6, Color(1, 0.7, 0.35, 0.5))
-			draw_rect(Rect2(base + Vector2(-2, -44), Vector2(4, 6)), Color(0.3, 0.5, 0.15))
-			var eye := Color(1, 0.9, 0.3) if fill > 0.5 else Color.BLACK
-			draw_colored_polygon(PackedVector2Array([base + Vector2(-10, -28), base + Vector2(-3, -28), base + Vector2(-6, -21)]), eye)
-			draw_colored_polygon(PackedVector2Array([base + Vector2(3, -28), base + Vector2(10, -28), base + Vector2(6, -21)]), eye)
-			draw_rect(Rect2(base + Vector2(-7, -16), Vector2(14, 3.0 + fill * 7.0)), Color.BLACK)
-		# your spirit at the bottom puffs up
-		var grow: float = 1.0 + fill * 0.9 + lane["pulse"] * 0.15
-		var me := Vector2(cx, r.end.y - 70) + Vector2(randf_range(-1, 1), randf_range(-1, 1)) * fill * 3.0
-		shadow(Vector2(cx, r.end.y - 38), 24 * grow, 6)
-		draw_spirit(lane, me, 22.0 * grow, Color.WHITE, Vector2.ONE, 0.6 + fill)
-		# tall fright meter on the right, filling upward
-		var bar := Rect2(r.end.x - 26, r.position.y + 64, 16, r.size.y - 110)
-		rrect(bar, Color(0, 0, 0, 0.55), 8, 1, Color(1, 1, 1, 0.18))
-		if fill > 0.0:
-			var h := (bar.size.y - 4) * fill
-			rrect(Rect2(bar.position.x + 2, bar.end.y - 2 - h, bar.size.x - 4, h), Color("8a4dff").lerp(Color("ff4a3a"), fill), 6)
-		if fill > 0.85 and lane["done_t"] < 0.0:
-			glow(Vector2(bar.get_center().x, bar.position.y), 14, Color(1, 0.4, 0.2, 0.8), 5)
-		if lane["done_t"] >= 0.0 and lane["boo_t"] < 1.4:
-			var a: float = 1.0 - lane["boo_t"] / 1.4
-			glow(me, 50 + lane["boo_t"] * 60, Color(1, 1, 1, a * 0.5), 6)
-			text(Vector2(r.position.x, me.y - 60), "BOO!", int(36 + lane["boo_t"] * 26), Color(1, 1, 1, a), r.size.x, 8)
-		var status: String = "BOO! %.1fs" % lane["done_t"] if lane["done_t"] >= 0.0 else "%d%%" % int(fill * 100)
-		var label: String = "%s %s  %s" % [lane["name"], key_hint(lane), status]
-		var w := minf(r.size.x - 12, text_width(label, 13) + 24)
-		var pr := Rect2(r.get_center().x - w * 0.5, r.position.y + 30, w, 22)
-		rrect(pr, Color(0.05, 0.04, 0.12, 0.75), 11, 1, Color(lane["color"], 0.6))
-		text(Vector2(pr.position.x, pr.position.y + 16), label, 13, lane["color"].lightened(0.3), pr.size.x, 0)
-	if running:
-		rrect(Rect2(size.x * 0.5 - 46, 4, 92, 22), Color(0.05, 0.04, 0.12, 0.75), 11)
-		text(Vector2(size.x * 0.5 - 46, 20), "⏱ %.1f" % maxf(0.0, TIME_LIMIT - t), 13, Color.WHITE, 92, 0)
-
-# ── 3D (3D maps) ──────────────────────────────────────────────────────────────
-func _build_3d(v) -> void:
-	var gap := 5.8
-	v.sky(Color("e0884a"), 0.85)
-	v.aim(Vector3(0, 8, 12 + lanes.size() * 2.8), Vector3(0, 1.2, -1))
-	v.box(Vector3(lanes.size() * gap + 4, 0.2, 12), Color("8a6a3a"), Vector3(0, -0.1, -1))
-	for i in lanes.size():
-		var lane: Dictionary = lanes[i]
-		var x: float = v.lane_x(i, lanes.size(), gap)
+		var x: float = s.lane_x(i, lanes.size(), gap)
 		lane["x3"] = x
-		lane["n3"] = v.spirit(lane["tex"], lane["color"], Vector3(x, 0, 2.6), 0.036)
-		var sc := Node3D.new()
-		sc.position = Vector3(x, 0, -2.5)
-		v.world.add_child(sc)
-		v.box(Vector3(0.16, 2.6, 0.16), Color("6a4a2a"), Vector3(0, 1.3, 0), false, sc)
-		v.box(Vector3(2.0, 0.14, 0.14), Color("6a4a2a"), Vector3(0, 1.9, 0), false, sc)
-		v.ball(0.55, Color("ff8a20"), Vector3(0, 2.8, 0), false, sc)
-		lane["sc3"] = sc
-		v.box(Vector3(0.35, 2.4, 0.08), Color("222222"), Vector3(x + 1.8, 1.4, 2.6), true)
-		lane["m3"] = v.box(Vector3(0.28, 1, 0.1), Color("ff5a5a"), Vector3(x + 1.8, 0.2, 2.65), true)
-		lane["boo3"] = false
-		var l := lane
-		v.tag(lane["n3"], func(): return "%s %s" % [l["name"], key_hint(l)], lane["color"].lightened(0.25), 2.8, 14)
+		lane["area"] = Rect2(x - gap * 0.5, -16, gap, 30)
+		var w := gap - 1.0
+		# a pumpkin row: dirt, furrows and pumpkins down both sides
+		s.patch(Vector2(w, 19), Color("6b4428"), Vector3(x, 0, -0.5))
+		for k in 10:
+			s.patch(Vector2(w - 0.8, 0.5), Color("573520"), Vector3(x, 0, -9.0 + k * 1.9), 1)
+		for side in [-1.0, 1.0]:
+			for k in 5:
+				var at := Vector3(x + side * (w * 0.5 - 0.1), 0.35, -8.5 + k * 3.8 + side)
+				var p: MeshInstance3D = s.ball(randf_range(0.45, 0.7), Color("ff8a20") if k % 2 else Color("f2701a"), at)
+				p.scale.y = 0.8
+				s.box(Vector3(0.14, 0.35, 0.14), Color("3f7a2a"), at + Vector3(0, 0.6, 0))
+		s.patch(Vector2(w, 0.3), Color("e5323c"), Vector3(x, 0, NEAR + 0.6), 3)
+		lane["aura3"] = s.glow(3.6, Color(lane["color"]).darkened(0.2), Vector3(x, 0.1, 6.5))
+		add_spirit(s, lane, Vector3(x, 0, 6.5), clampf(gap / 9.5, 0.6, 0.9) * 0.8)
+		lane["sc3"] = _scarecrow(s, Vector3(x, 0, FAR), clampf(gap / 9.0, 0.7, 1.0))
 
-func _update_3d(v, _delta: float) -> void:
+func _scarecrow(s, at: Vector3, size: float) -> Node3D:
+	var n := Node3D.new()
+	n.position = at
+	n.scale = Vector3.ONE * size
+	s.world.add_child(n)
+	s.box(Vector3(0.28, 3.0, 0.28), Color("7a5430"), Vector3(0, 1.5, 0), false, n)
+	s.box(Vector3(3.6, 0.26, 0.26), Color("7a5430"), Vector3(0, 2.7, 0), false, n)
+	s.cone(1.1, 0.55, 2.0, Color("5a3f8c"), Vector3(0, 2.0, 0), n)          # ragged coat
+	for side in [-1.0, 1.0]:
+		s.box(Vector3(1.3, 0.7, 0.6), Color("5a3f8c"), Vector3(side * 1.0, 2.65, 0), false, n)
+		s.box(Vector3(0.5, 0.5, 0.2), Color("e8c860"), Vector3(side * 1.85, 2.55, 0), false, n)   # straw hands
+	var head: MeshInstance3D = s.ball(0.95, Color("ff8a20"), Vector3(0, 4.0, 0), true, n)
+	head.scale.y = 0.85
+	for e in [-0.36, 0.36]:
+		s.box(Vector3(0.34, 0.3, 0.2), Color("ffe96a"), Vector3(e, 4.15, 0.86), true, n)
+	s.box(Vector3(0.95, 0.2, 0.2), Color("ffe96a"), Vector3(0, 3.68, 0.86), true, n)
+	s.cone(1.25, 1.25, 0.14, Color("2e2440"), Vector3(0, 4.75, 0), n)       # hat
+	s.cone(0.75, 0.1, 1.5, Color("2e2440"), Vector3(0, 5.5, 0), n)
+	s.cone(1.3, 1.3, 0.01, Color(0.04, 0.04, 0.1, 0.4), Vector3(0, 0.1, 0), n, true)
+	return n
+
+func _update_3d(s, delta: float) -> void:
 	for lane in lanes:
-		var f: float = lane["meter"] / GOAL
-		lane["m3"].scale.y = maxf(0.01, f * 2.4)
-		lane["m3"].position.y = 0.2 + f * 1.2
+		var f: float = lane["guard"] / FULL
 		var n: Node3D = lane["n3"]
-		n.scale = Vector3.ONE * (1.0 + lane["pulse"] * 0.22 + f * 0.35)
 		var sc: Node3D = lane["sc3"]
-		if lane["done_t"] >= 0.0:
-			sc.position = Vector3(lane["x3"], absf(sin(t * 14.0)) * 0.4, -2.5 - lane["run_x"] / 80.0)
-			sc.rotation.y = lane["boo_t"] * 7.0
-			if not lane["boo3"]:
-				lane["boo3"] = true
-				v.pop(n, "BOO!", Color("ffd24d"), 3.8, 1.2, 36)
+		if alive(lane):
+			var puff: float = 1.0 + lane["pulse"] * 0.22 + f * 0.25
+			s.squash(n, Vector2(puff, puff))
+			lane["aura3"].scale = Vector3.ONE * (0.7 + f * 0.5 + lane["pulse"] * 0.3)
+			sc.position.z = lerpf(sc.position.z, lerpf(NEAR, FAR, f), minf(1.0, delta * 8.0))
+			sc.position.x = lane["x3"] + sin(t * 30.0) * lane["pulse"] * 0.15
+			sc.rotation.z = sin(t * 5.0 + lane["idx"]) * 0.08      # shuffling closer
+			sc.position.y = absf(sin(t * 5.0 + lane["idx"])) * 0.2
+		else:
+			lane["aura3"].visible = false
+			sc.rotation.y += delta * 5.0 if not ended else 0.0     # a victory spin
+
+func _draw_hud(c: Control) -> void:
+	for lane in survivors():
+		var p: Vector2 = stage.screen(lane["n3"].position) + Vector2(0, 22)
+		var f: float = lane["guard"] / FULL
+		stage.meter(c, p, 96, 10, f, Color("3ddc62") if f > 0.5 else (Color("ffc22e") if f > 0.25 else Color("ff3b3b")))
+		# the row of buttons: done ones fade, the current one has a yellow outline
+		var w := 32.0
+		var x := p.x - (w * SHOWN + 6.0 * (SHOWN - 1)) * 0.5
+		for k in SHOWN:
+			var r := Rect2(x, p.y + 14.0, w, w)
+			var now: bool = k == lane["at"]
+			var done: bool = k < lane["at"]
+			var col := Color("3a3a52")
+			if now:
+				col = Color("ff5a5a") if lane["bad"] > 0.0 else (Color("6a6a80") if lane["lock"] > 0.0 else Color("4a4a6a"))
+			c.draw_rect(r.grow(5.0 if now else 2.0), Color("ffd24d") if now else INK)
+			if now:
+				c.draw_rect(r.grow(2.0), INK)
+			c.draw_rect(r, Color(col, 0.35) if done else col)
+			var label := btn(lane, lane["seq"][k]) if lane["human"] else _pad_name(lane["seq"][k])
+			var fs := 17 if label.length() <= 2 else 11
+			stage.label(c, label, r.get_center() + Vector2(-stage.text_w(label, fs) * 0.5, fs * 0.36), Color(1, 1, 1, 0.3 if done else 1.0), fs, 0)
+			x += w + 6.0

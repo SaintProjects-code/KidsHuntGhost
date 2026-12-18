@@ -25,7 +25,9 @@ hotspot (see *No Wi-Fi?* below). No internet is needed.
 2. **Server IP** is already filled in with this computer's IP (the line under
    it lists all of them). Press **Connect**. A **room code** appears, plus the
    address for phones, e.g. `http://192.168.1.20:8080`.
-3. On each phone, open that address in the browser — type it exactly,
+3. **Quickest: scan the QR code** in the Phones window (or the pause menu) with
+   the phone's camera — the room code is filled in for you. Or by hand:
+   On each phone, open that address in the browser — type it exactly,
    starting with `http://` (not https). Type the **room code** and your name →
    **Join!** Everyone in the room is listed on the TV and on every phone.
 4. Each phone takes a player card. Phones can flip through trainers with
@@ -79,7 +81,8 @@ What a phone does during the game:
   dice / lure / salt / coin cards; 👻 *My team* — pictures, stats, each move and
   ability with what it does, and change your lead or order.
 - **Competitions:** everyone picks their spirit on their own phone, then the phone
-  becomes a **gamepad** (ACTION + ◀ ● ▶) for the minigame.
+  becomes a **gamepad** with just the buttons that minigame uses (the TV
+  names the same buttons instead of keyboard keys).
 
 You can mix phones, keyboard players and CPUs in one game.
 

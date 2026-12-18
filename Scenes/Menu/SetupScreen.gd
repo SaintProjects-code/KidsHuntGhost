@@ -616,6 +616,7 @@ func _on_volume_changed(value: float) -> void:
 var _phones_win: MenuWindow
 var _url_field: LineEdit
 var _phone_status: Label
+var _phone_qr: QrCode
 var _phone_steps: Label
 var _phone_list: Label
 
@@ -655,6 +656,8 @@ func _build_phones_window() -> void:
 	_phone_status = UIKit.label("", 36, UIKit.GOLD)
 	_phone_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	col.add_child(_phone_status)
+	_phone_qr = QrCode.new(200)
+	col.add_child(_phone_qr)
 	_phone_steps = UIKit.wrap_label("", 16, 600)
 	col.add_child(_phone_steps)
 	_phone_list = UIKit.wrap_label("", 16, 600)
@@ -696,7 +699,8 @@ func _refresh_phones() -> void:
 	_phones_button.text = ("📱 Room %s · %d phone%s" % [Remote.code, online, "" if online == 1 else "s"]) if Remote.code != "" else "📱 Phones"
 	if Remote.code != "":
 		_phone_status.text = "Room code:  %s" % Remote.code
-		_phone_steps.text = "Phones open  %s  and type the code." % Remote.phone_url()
+		_phone_qr.show_text(Remote.join_url())
+		_phone_steps.text = "📷 Scan this with your phone's camera.\nOr open  %s  and type the code." % Remote.phone_url()
 		if Remote.is_local():
 			var st: Dictionary = Remote.local_stats()
 			if int(st["https"]) > 0:
@@ -708,6 +712,7 @@ func _refresh_phones() -> void:
 					_phone_steps.text += "\nOr try:  " + "   ".join(others)
 	else:
 		var status := Remote.status_text()
+		_phone_qr.show_text("")
 		_phone_status.text = ""
 		_phone_steps.text = "Press Connect to open a room for phones." if status == "off" else status
 	var lines: Array = []

@@ -1,148 +1,201 @@
 extends CompGame
-## 🧗 Spirit Climb — Doodle-Jump style. Every player has their own tall column:
-## the spirit bounces automatically off glowing platforms and you STEER it
-## left/right (wrapping around the column edges) to climb as high as you can.
-## Platforms: normal, drifting (purple), crumbling (cracked — one bounce) and
-## spring pads (gold — a huge bounce). Fall off the bottom and you're out.
-## Highest climb wins (35 s limit). Heavy spirits (DEF + HP) bounce lower;
-## SPD steers faster.
+## 🧗 Spirit Climb — your spirit bounces by itself; steer LEFT / RIGHT (the
+## sides wrap round) to land on the next platform. The camera creeps
+## up by itself and follows the LEADER (it never comes back down): drop off the bottom of the screen and
+## you're out.
+## Platforms: normal, drifting (purple), crumbling (grey — one bounce), spring
+## (gold), cloud (soft), blink (switches on and off), rocket (red).
+## Beside the real way up there are TRAPS (red with black spikes: a tiny hop
+## and you can't steer for a moment).
+## Everyone gets their own tiles, but the
+## same number of each kind. 
+## ATK = springs and rockets throw you higher, DEF = heavier: you fall faster,
+## SPD = steers faster, HP = shakes off a trap sooner.
 
-const R := 15.0               # spirit radius (px)
-const JUMP_V := 640.0         # bounce speed (px/s)
-const SPRING_V := 1050.0
+const JUMP_V := 640.0         # bounce speed (px/s; 24 px = 1 world unit)
+const SPRING_V := 790.0        # about 1.5 normal jumps high
+const ROCKET_V := 920.0        # about 2
 const GRAVITY := 1200.0
-const PLAT_W := 0.22          # platform width, as a fraction of the column
-const TIME_LIMIT := 35.0
-const PLAT_COLORS := {"normal": Color("4be0a8"), "move": Color("a978ff"), "crumble": Color("8a8aa0"),
-	"spring": Color("ffd24d"), "cloud": Color("eef4ff"), "ghost": Color("b8a8ff"), "rocket": Color("ff6a3a")}
+const PLAT_W := 0.26          # platform width, as a fraction of the column
+const REACH := 0.05           # how far past its edge you still land
+const VIEW := 640.0           # px of height on screen
+const U := 24.0
+const PLAT_COLORS := {"normal": Color("4be0a8"), "move": Color("a978ff"), "crumble": Color("9a9ab0"),
+	"spring": Color("ffd24d"), "cloud": Color("eef4ff"), "blink": Color("35c8ff"), "rocket": Color("ff6a3a"),
+	"trap": Color("e5323c")}
 
-var eliminated: Array = []
+var _floor := -80.0           # height of the bottom edge of the screen (px)
+var _leader: Dictionary = {}
+var _decks: Array = []       # the tiles for every 8 steps up: {kinds, gaps, traps}
 
 func _init_game() -> void:
-	layout = Layout.COLUMNS
-	record_key = "spirit_climb"
-	how_to = "Bounce up the platforms — steer LEFT / RIGHT. Don't fall off the bottom! Highest climb wins."
-	custom_minimum_size = Vector2(640, 440)
+	record_key = "spirit_climb_2"
+	uses = ["left", "right"]
+	wall = true
+	how_to = "Your spirit bounces by itself — steer it onto the next platform.\nThe leader moves the camera — fall off the screen and you're out!\nSpikes sting, and blue platforms switch on and off."
 	for lane in lanes:
 		var s: Dictionary = lane["spirit"]
-		var weight := int(s.get("def", 0)) + int(s.get("hp_stat", 0))
+		var rng := RandomNumberGenerator.new()
+		rng.randomize()
 		lane.merge({
-			"x": 0.5, "y": 0.0, "vy": JUMP_V, "cam": 0.0, "best": 0.0, "alive": true, "out_t": 0.0,
-			"jump": JUMP_V * (1.08 - maxf(0.0, weight - 2.0) * 0.012),   # weight 2 → ×1.08 … 12 → ×0.96
-			"steer": 0.55 + int(s.get("spd", 2)) * 0.07,                 # columns per second
-			"squash": Vector2.ONE, "plats": [], "next_y": 0.0, "fx": [],
-			"face": 1.0,
-			# CPU climber: reaction + aim noise
+			"x": 0.5, "y": 0.0, "vy": 0.0, "best": 0.0,
+			"jump": JUMP_V,
+			"spring": 0.955 + int(s.get("atk", 3)) * 0.015,       # × the spring's power
+			"heavy": 0.94 + int(s.get("def", 3)) * 0.03,       # × gravity on the way down
+			"stun_time": 1.05 - int(s.get("hp_stat", 3)) * 0.1,
+			"steer": 0.66 + int(s.get("spd", 3)) * 0.04,       # columns per second
+			"stun": 0.0, "squash": Vector2.ONE, "plats": [], "next_y": 0.0, "deck": 0, "rng": rng, "face_r": false,
 			"think": 0.0, "target_x": 0.5, "skill": randf_range(0.6, 0.95),
 		})
+		lane["hearts"] = 1
 		_spawn_plats(lane, 900.0)
 		lane["plats"][0]["x"] = 0.5   # always a platform under the start
 		lane["plats"][0]["kind"] = "normal"
 
-# Fill platforms up to world height `top`. Gaps grow with height.
+func status(lane: Dictionary) -> String:
+	return "%d m" % int(lane["best"] / 10.0)
+
+func score(lane: Dictionary) -> float:
+	return lane["best"]
+
+func keys_text(lane: Dictionary) -> String:
+	return "hold  %s   %s" % [btn(lane, "left"), btn(lane, "right")]
+
+# Fill platforms up to height `top`, a deck of 8 at a time. Everyone climbs
+# through the same decks — the same tiles and gaps — but shuffled their own way.
 func _spawn_plats(lane: Dictionary, top: float) -> void:
+	var rng: RandomNumberGenerator = lane["rng"]
 	while lane["next_y"] < top:
-		var y: float = lane["next_y"]
-		var difficulty := clampf(y / 4000.0, 0.0, 1.0)
-		var roll := randf()
-		var kind := "normal"
-		# special tiles get more common (and new ones appear) the higher you go:
-		#   spring (gold), cloud (soft, slow bounce, from 80m), ghost (only
-		#   solid while visible, from 150m), rocket (a huge launch, from 220m)
-		if y > 2200 and roll < 0.05 + difficulty * 0.03:
-			kind = "rocket"
-		elif roll < 0.10 + difficulty * 0.08:
-			kind = "spring"
-		elif y > 800 and roll < 0.20 + difficulty * 0.1:
-			kind = "cloud"
-		elif y > 1500 and roll < 0.30 + difficulty * 0.12:
-			kind = "ghost"
-		elif roll < 0.42 + difficulty * 0.14:
-			kind = "move"
-		elif roll < 0.52 + difficulty * 0.16 and y > 300:
-			kind = "crumble"
-		lane["plats"].append({"x": randf_range(0.12, 0.88), "y": y, "kind": kind,
-			"dx": randf_range(0.15, 0.3) * [-1.0, 1.0].pick_random(), "gone": false, "phase": randf() * TAU})
-		lane["next_y"] = y + randf_range(70.0, 95.0) + difficulty * 55.0
+		if lane["deck"] >= _decks.size():
+			_decks.append(_new_deck(_decks.size()))
+		var deck: Dictionary = _decks[lane["deck"]]
+		lane["deck"] += 1
+		var kinds: Array = deck["kinds"].duplicate()
+		var gaps: Array = deck["gaps"].duplicate()
+		kinds.shuffle()
+		gaps.shuffle()
+		# traps stand across from a real platform (never a moving one: it would
+		# slide underneath), so there's always a way up
+		var by := range(kinds.size()).filter(func(k): return kinds[k] != "move")
+		by.shuffle()
+		by = by.slice(0, deck["traps"])
+		for k in kinds.size():
+			var y: float = lane["next_y"]
+			lane["plats"].append({"x": rng.randf_range(0.15, 0.85), "y": y, "kind": kinds[k],
+				"dx": rng.randf_range(0.12, 0.26) * (1.0 if rng.randf() < 0.5 else -1.0), "gone": false, "phase": rng.randf() * TAU})
+			if by.has(k):
+				var side := fposmod(lane["plats"][-1]["x"] + rng.randf_range(0.38, 0.62), 1.0)
+				lane["plats"].append({"x": clampf(side, 0.14, 0.86), "y": y + rng.randf_range(-22.0, 34.0),
+					"kind": "trap", "dx": 0.0, "gone": false, "phase": rng.randf() * TAU,
+					"fooled": randf() > 0.62 + lane["skill"] * 0.35})      # does a CPU fall for it?
+			lane["next_y"] = y + gaps[k]
+
+# Deck n: higher up there are more kinds, more traps and wider gaps.
+func _new_deck(n: int) -> Dictionary:
+	var hard := clampf(n / 7.0, 0.0, 1.0)
+	var kinds := ["spring", "move", "normal", "normal"]
+	if n == 0:
+		kinds.append_array(["move", "normal", "normal", "normal"])
+	else:
+		kinds.append_array(["blink", "crumble"])
+		for k in 2:
+			kinds.append(["cloud", "move", "blink", "crumble", "normal"].pick_random())
+		if n >= 3:
+			kinds[3] = "rocket" if n % 2 else "blink"
+	return {"kinds": kinds, "gaps": range(8).map(func(_k): return randf_range(72.0, 98.0) + hard * 32.0),
+		"traps": 0 if n == 0 else 1 + int(hard * 2.0)}
 
 func _tick(delta: float) -> void:
-	for i in lanes.size():
-		var lane: Dictionary = lanes[i]
-		_step_fx(lane, delta)
-		if not lane["alive"]:
-			continue
-		var r := lane_rect(i)
-		var dir := steer(lane) if lane["human"] else _cpu_steer(lane, delta)
-		if dir != 0.0:
-			lane["face"] = dir
-		lane["x"] = fposmod(lane["x"] + dir * lane["steer"] * delta, 1.0)
-		var prev_y: float = lane["y"]
-		lane["vy"] -= GRAVITY * delta
-		lane["y"] += lane["vy"] * delta
+	for lane in survivors():
+		_step(lane, delta)
+		result_value = maxf(result_value, floorf(lane["best"] / 10.0))
+		if _leader.is_empty() or not alive(_leader) or lane["y"] > _leader["y"] + 20.0:
+			_leader = lane
+	# The camera creeps up all the time, a little faster as it goes on, and
+	# gently follows the leader (it only hurries when they'd leave the top).
+	# The leader sits lower on the screen later on: less room to fall behind.
+	if t > 2.5:      # a moment to find your feet
+		var ahead: float = _leader["y"] - VIEW * lerpf(0.66, 0.4, t / TIME_LIMIT) - _floor
+		var rise := 22.0 + t * 0.6 + clampf(ahead * 0.8, 0.0, 75.0)
+		_floor += (rise + maxf(0.0, _leader["y"] - _floor - VIEW * 0.82) * 4.0) * delta
+	for lane in survivors():
+		if lane["y"] < _floor - 30.0:
+			knock_out(lane)
+
+func name_tag(lane: Dictionary) -> String:
+	return ("👑 " if running and alive(lane) and not _leader.is_empty() and _leader == lane else "") + super.name_tag(lane)
+
+func _step(lane: Dictionary, delta: float) -> void:
+	lane["squash"] = lane["squash"].lerp(Vector2.ONE, clampf(delta * 9.0, 0, 1))
+	var dir := steer(lane) if lane["human"] else _cpu_steer(lane, delta)
+	lane["stun"] = maxf(0.0, lane["stun"] - delta)
+	if lane["stun"] > 0.0:
+		dir = 0.0
+	if dir != 0.0:
+		lane["face_r"] = dir > 0.0
+	lane["x"] = fposmod(lane["x"] + dir * lane["steer"] * delta, 1.0)
+	var prev_y: float = lane["y"]
+	lane["vy"] -= GRAVITY * (lane["heavy"] if lane["vy"] < 0.0 else 1.0) * delta
+	lane["y"] += lane["vy"] * delta
+	for p in lane["plats"]:
+		if p["kind"] == "move":
+			p["x"] += p["dx"] * delta
+			if p["x"] < 0.14 or p["x"] > 0.86:
+				p["x"] = clampf(p["x"], 0.14, 0.86)
+				p["dx"] *= -1.0
+	# landing: only while falling, crossing a platform's top
+	if lane["vy"] < 0.0:
 		for p in lane["plats"]:
-			if p["kind"] == "move":
-				p["x"] += p["dx"] * delta
-				if p["x"] < 0.1 or p["x"] > 0.9:
-					p["dx"] *= -1.0
-		# landing: only while falling, crossing a platform's top
-		if lane["vy"] < 0.0:
-			for p in lane["plats"]:
-				if p["gone"] or prev_y < p["y"] or lane["y"] > p["y"] or not _solid(p):
-					continue
-				if absf(_wrap_dx(lane["x"], p["x"])) < PLAT_W * 0.5 + R / maxf(1.0, r.size.x):
-					_bounce(lane, p)
-					break
-		lane["best"] = maxf(lane["best"], lane["y"])
-		lane["cam"] = maxf(lane["cam"], lane["y"] - r.size.y * 0.45)
-		_spawn_plats(lane, lane["cam"] + r.size.y + 200.0)
-		lane["plats"] = lane["plats"].filter(func(p): return p["y"] > lane["cam"] - 60.0)
-		if lane["y"] < lane["cam"] - 40.0:
-			lane["alive"] = false
-			lane["out_t"] = t
-			eliminated.append(lane["idx"])
-			Sfx.play("faint")
-	result_value = _best_height()
-	# one climber left: it's over once they're the highest (no one else can catch up)
-	var alive := lanes.filter(func(l): return l["alive"])
-	var last_wins: bool = alive.size() == 1 and lanes.size() > 1 and alive[0]["best"] >= _best_height() * 10.0
-	if t > TIME_LIMIT or alive.is_empty() or last_wins:
-		finish()
+			if p["gone"] or prev_y < p["y"] or lane["y"] > p["y"] or not _solid(p):
+				continue
+			if absf(_wrap_dx(lane["x"], p["x"])) < PLAT_W * 0.5 + REACH:
+				lane["y"] = p["y"]
+				_bounce(lane, p)
+				break
+	# the ground holds everyone up until it has scrolled away
+	if lane["y"] < 0.0 and _floor < -20.0:
+		lane["y"] = 0.0
+		lane["vy"] = lane["jump"]
+		lane["squash"] = Vector2(1.35, 0.7)
+	lane["best"] = maxf(lane["best"], lane["y"])
+	_spawn_plats(lane, maxf(_floor, 0.0) + VIEW * 1.6)
+	lane["plats"] = lane["plats"].filter(func(p): return p["y"] > _floor - 60.0)
 
-# A ghost platform fades in and out — you can only land while it's there.
+# A blink platform: on for 1.7 s, off for 1.1 s. You can only land while it's on.
+func _blink(p: Dictionary) -> float:      # seconds until it goes off (< 0 = off)
+	return 1.7 - fmod(t + p["phase"], 2.8)
+
 func _solid(p: Dictionary) -> bool:
-	return p["kind"] != "ghost" or sin(t * 2.2 + p["phase"]) > -0.2
-
-const ROCKET_V := 1500.0
+	return p["kind"] != "blink" or _blink(p) > 0.0
 
 func _bounce(lane: Dictionary, p: Dictionary) -> void:
-	var spring: bool = p["kind"] == "spring" or p["kind"] == "rocket"
+	var boost: bool = p["kind"] in ["spring", "rocket"]
 	match p["kind"]:
-		"rocket": lane["vy"] = ROCKET_V
-		"spring": lane["vy"] = SPRING_V
-		"cloud": lane["vy"] = lane["jump"] * 0.8
+		"trap":
+			lane["vy"] = lane["jump"] * 0.5
+			lane["stun"] = lane["stun_time"]
+			lane["hurt"] = 0.5
+			p["gone"] = true      # it only bites once
+			stage.pop(lane["n3"], "OUCH!", Color("ff6a6a"), 3.4, 0.8, 22)
+		"rocket": lane["vy"] = ROCKET_V * lane["spring"]
+		"spring":
+			lane["vy"] = SPRING_V * lane["spring"]
+			p["boing"] = t
+		"cloud": lane["vy"] = lane["jump"] * 0.88
 		_: lane["vy"] = lane["jump"]
 	lane["squash"] = Vector2(1.35, 0.7)
-	for k in 6:
-		lane["fx"].append({"p": Vector2(lane["x"], p["y"]), "v": Vector2(randf_range(-0.25, 0.25), randf_range(20, 80)),
-			"life": 0.4, "c": UIKit.GOLD if spring else Color(0.6, 1.0, 0.85)})
 	if p["kind"] == "crumble":
 		p["gone"] = true
-		Sfx.play("crash", 1.4, -8.0)
-	elif lane["human"]:
-		Sfx.play("collect" if spring else "jump", 1.0 if spring else randf_range(1.1, 1.25), -6.0)
-
-func _step_fx(lane: Dictionary, delta: float) -> void:
-	lane["squash"] = lane["squash"].lerp(Vector2.ONE, clampf(delta * 9.0, 0, 1))
-	for f in lane["fx"]:
-		f["p"] += f["v"] * delta * Vector2(1, -1)
-		f["life"] -= delta
-	lane["fx"] = lane["fx"].filter(func(f): return f["life"] > 0.0)
+	if lane.has("cx3"):
+		stage.burst(_at(lane, p["x"], p["y"]), PLAT_COLORS[p["kind"]], 8 if boost or p["gone"] else 3, 5.0, -9999.0)
+	if lane["human"]:
+		Sfx.play("crash" if p["gone"] else ("collect" if boost else "jump"), 1.0 if boost else 1.2, -8.0)
 
 # Shortest horizontal distance on the wrapping column.
 func _wrap_dx(a: float, b: float) -> float:
 	return fposmod(b - a + 0.5, 1.0) - 0.5
 
-# CPU: pick the next reachable platform above and steer towards it.
+# CPU: pick the highest platform it can reach and steer towards it.
 func _cpu_steer(lane: Dictionary, delta: float) -> float:
 	lane["think"] -= delta
 	if lane["think"] <= 0.0:
@@ -150,148 +203,146 @@ func _cpu_steer(lane: Dictionary, delta: float) -> float:
 		var reach: float = lane["y"] + lane["vy"] * lane["vy"] / (2.0 * GRAVITY) if lane["vy"] > 0.0 else lane["y"]
 		var best = null
 		for p in lane["plats"]:
-			if p["gone"] or p["y"] > reach - 10.0 or p["y"] < lane["y"] - 140.0:
+			if p["gone"] or not _solid(p) or (p.has("fooled") and not p["fooled"]) or p["y"] > reach - 10.0 or p["y"] < lane["y"] - 170.0:
 				continue
 			if best == null or p["y"] > best["y"]:
 				best = p
 		if best != null:
-			lane["target_x"] = fposmod(best["x"] + randf_range(-0.06, 0.06) / lane["skill"], 1.0)
+			lane["target_x"] = fposmod(best["x"] + randf_range(-0.09, 0.09) / lane["skill"], 1.0)
 	var dx := _wrap_dx(lane["x"], lane["target_x"])
 	return 0.0 if absf(dx) < 0.03 else signf(dx)
 
-func _on_action(_lane: Dictionary, _action: String) -> void:
-	pass   # steering is held input (see steer())
+# ── 3D ────────────────────────────────────────────────────────────────────────
+# Seen from the side: the place's skyline at the bottom, then up through the
+# clouds into the night.
+var _cam_y := 12.0
+var _col_w := 8.0
+var _clouds: Array = []
+var _stars: Array = []
 
-func keys_text(lane: Dictionary) -> String:
-	return "hold %s / %s to steer (or hold the mouse on a side of your column)" % [
-		Controls.key_name(lane["slot"], "left"), Controls.key_name(lane["slot"], "right")]
-
-func _best_height() -> float:
-	var best := 0.0
-	for lane in lanes:
-		best = maxf(best, lane["best"])
-	return best / 10.0   # metres
-
-func ranks() -> Array:
-	var sorted := lanes.duplicate()
-	sorted.sort_custom(func(a, b): return a["best"] > b["best"])
-	return sorted.map(func(l): return l["idx"])
-
-func result_text() -> String:
-	var best := _lane_by_idx(ranks()[0])
-	return "🧗 %s climbs %dm!" % [best["name"], int(best["best"] / 10.0)]
-
-func _draw_game() -> void:
+func _build_3d(s) -> void:
+	var g: Node3D = s.ground(place)
+	g.position.z = -20.0   # everything stands behind the climbers
+	_col_w = minf(43.0 / lanes.size(), 11.0) - 1.0
+	for k in 12:
+		var c := Node3D.new()
+		c.position = Vector3(randf_range(-32, 32), 10.0 + k * 4.0, randf_range(-34, -16))
+		s.world.add_child(c)
+		for b in 4:
+			var blob: MeshInstance3D = s.ball(randf_range(1.2, 2.2), Color(1, 1, 1, 1), Vector3((b - 1.5) * 1.9, randf_range(-0.3, 0.5), 0), true, c)
+			blob.scale.z = 0.4
+		_clouds.append(c)
+	for k in 40:
+		_stars.append(s.box(Vector3.ONE * randf_range(0.12, 0.28), Color(1, 1, 1, 0.0), Vector3(randf_range(-36, 36), 0, -40), true))
 	for i in lanes.size():
 		var lane: Dictionary = lanes[i]
-		var r := lane_rect(i)
-		var alt := clampf(lane["cam"] / 5000.0, 0.0, 1.0)   # the sky changes as you climb
-		lane_card(lane, r, Color("0b0d2e").lerp(Color("2a0b3a"), alt), Color("2c2a6a").lerp(Color("0f5a5a"), alt))
-		var base_y := r.end.y - 8.0
-		var to_screen := func(wx: float, wy: float) -> Vector2:
-			return Vector2(r.position.x + 6 + wx * (r.size.x - 12), base_y - (wy - lane["cam"]))
-		# parallax stars
-		for k in 14:
-			var sy := fposmod(k * 83.0 + lane["cam"] * 0.25, r.size.y)
-			draw_circle(Vector2(r.position.x + fmod(k * 53.0, r.size.x - 12) + 6, r.position.y + sy), 1.2,
-				Color(1, 1, 1, 0.3 + 0.3 * sin(t * 3.0 + k)))
-		for p in lane["plats"]:
-			if p["gone"]:
-				continue
-			var c: Vector2 = to_screen.call(p["x"], p["y"])
-			if c.y < r.position.y - 10 or c.y > r.end.y + 10:
-				continue
-			var w := PLAT_W * (r.size.x - 12)
-			var col: Color = PLAT_COLORS.get(p["kind"], Color("4be0a8"))
-			if p["kind"] == "ghost":
-				col.a = 0.25 if not _solid(p) else 0.85
-			glow(c, w * 0.35, Color(col, 0.6), 4)
-			rrect(Rect2(c - Vector2(w * 0.5, 5), Vector2(w, 10)), col, 5)
-			draw_rect(Rect2(c - Vector2(w * 0.5 - 4, 4), Vector2(w - 8, 2)), Color(1, 1, 1, 0.35))
-			if p["kind"] == "crumble":
-				draw_line(c + Vector2(-w * 0.15, -5), c + Vector2(-w * 0.05, 5), Color(0, 0, 0, 0.5), 1.5)
-				draw_line(c + Vector2(w * 0.12, -5), c + Vector2(w * 0.2, 5), Color(0, 0, 0, 0.5), 1.5)
-			elif p["kind"] == "spring":
-				draw_line(c + Vector2(-6, -5), c + Vector2(6, -12), Color.WHITE, 2.0)
-				draw_line(c + Vector2(6, -12), c + Vector2(-6, -17), Color.WHITE, 2.0)
-		for f in lane["fx"]:
-			draw_circle(to_screen.call(f["p"].x, f["p"].y), 2.5, Color(f["c"], f["life"] * 2.0))
-		if lane["alive"]:
-			var me: Vector2 = to_screen.call(lane["x"], lane["y"]) - Vector2(0, R)
-			draw_spirit(lane, me, R, Color.WHITE, lane["squash"])
-			if me.x < r.position.x + R:   # wrap-around ghost image
-				draw_spirit(lane, me + Vector2(r.size.x - 12, 0), R, Color(1, 1, 1, 0.5), lane["squash"], 0.0)
-			elif me.x > r.end.x - R:
-				draw_spirit(lane, me - Vector2(r.size.x - 12, 0), R, Color(1, 1, 1, 0.5), lane["squash"], 0.0)
-		else:
-			text(Vector2(r.position.x, r.get_center().y), "✗ fell at %dm" % int(lane["best"] / 10.0), 18,
-				Color(1, 0.6, 0.6), r.size.x, 5)
-		# altitude pill at the bottom of the column
-		var alt_txt := "%dm" % int(lane["best"] / 10.0)
-		rrect(Rect2(r.get_center().x - 34, r.end.y - 30, 68, 22), Color(0.05, 0.04, 0.12, 0.75), 11)
-		text(Vector2(r.position.x, r.end.y - 14), alt_txt, 14, UIKit.GOLD, r.size.x, 0)
-		_column_plate(lane, r)
-	if running:
-		rrect(Rect2(size.x * 0.5 - 46, 4, 92, 22), Color(0.05, 0.04, 0.12, 0.75), 11)
-		text(Vector2(size.x * 0.5 - 46, 20), "⏱ %.0f" % maxf(0.0, TIME_LIMIT - t), 13, Color.WHITE, 92, 0)
-
-# A compact nameplate centred at the top of a column.
-func _column_plate(lane: Dictionary, r: Rect2) -> void:
-	var label: String = "%s %s" % [lane["name"], key_hint(lane, "left").replace("]", "/" + Controls.key_name(lane["slot"], "right") + "]") if lane["human"] else "(CPU)"]
-	var w := minf(r.size.x - 12, text_width(label, 13) + 24)
-	var pr := Rect2(r.get_center().x - w * 0.5, r.position.y + 30, w, 22)
-	rrect(pr, Color(0.05, 0.04, 0.12, 0.75), 11, 1, Color(lane["color"], 0.6))
-	text(Vector2(pr.position.x, pr.position.y + 16), label, 13, lane["color"].lightened(0.3), pr.size.x, 0)
-
-# ── 3D (3D maps) ──────────────────────────────────────────────────────────────
-# Columns side by side; platforms are glowing slabs (y: 60 px = 1 unit).
-# The camera follows whoever is highest.
-const U := 60.0
-const COL_W := 3.4
-
-func _build_3d(v) -> void:
-	v.sky(Color("1c1844"), 0.75)
-	for i in lanes.size():
-		var lane: Dictionary = lanes[i]
-		var cx: float = v.lane_x(i, lanes.size(), COL_W + 2.0)
+		var cx: float = s.lane_x(i, lanes.size(), _col_w + 1.0)
 		lane["cx3"] = cx
-		for sx in [-1.0, 1.0]:
-			v.box(Vector3(0.06, 600, 0.06), Color("3a3478"), Vector3(cx + sx * (COL_W * 0.5 + 0.4), 280, -0.8), true)
-		lane["n3"] = v.spirit(lane["tex"], lane["color"], Vector3(cx, 0, 0), 0.028)
-		lane["p3"] = []   # [platform, node] pairs
-		var l := lane
-		v.tag(Vector3(cx, 0, 0), func(): return "", Color.WHITE)
-		v.tag(lane["n3"], func(): return "%s  %dm" % [l["name"], int(l["best"] / 10.0)] if l["alive"] else "✗ %dm" % int(l["best"] / 10.0),
-			lane["color"].lightened(0.25), 1.8, 14)
-	_cam_y3 = 2.0
+		lane["area"] = Rect2(cx - (_col_w + 1.0) * 0.5, -100, _col_w + 1.0, 100000)
+		lane["back3"] = s.box(Vector3(_col_w, 60, 0.1), Color(Color(lane["color"]).darkened(0.5), 0.34), Vector3(cx, 0, -1.6), true)
+		lane["rails3"] = []
+		for side in [-1.0, 1.0]:
+			lane["rails3"].append(s.box(Vector3(0.14, 60, 0.14), Color(1, 1, 1, 0.75), Vector3(cx + side * _col_w * 0.5, 0, -1.5), true))
+		add_spirit(s, lane, _at(lane, 0.5, 0.0), clampf(_col_w / 10.0, 0.5, 0.72))
+		lane["n3"].get_node("Shadow").visible = false
+		lane["pl3"] = []
+	_follow(s)
 
-var _cam_y3 := 2.0
+func _at(lane: Dictionary, x: float, y: float) -> Vector3:
+	return Vector3(lane["cx3"] + (x - 0.5) * _col_w, y / U, 0)
 
-func _update_3d(v, delta: float) -> void:
-	var top := 0.0
+func _follow(s) -> void:
+	_cam_y = (_floor + VIEW * 0.5) / U
+	s.aim(Vector3(0, _cam_y, 60), Vector3(0, _cam_y, 0))
+
+func _update_3d(s, delta: float) -> void:
+	_follow(s)
+	var high := clampf(_cam_y / 190.0, 0.0, 1.0)
+	s.env.background_color = Color("6fc3f2").lerp(Color("e58a6a"), clampf(high * 2.2, 0, 1)).lerp(Color("1b1440"), clampf(high * 2.0 - 0.9, 0, 1))
+	for c in _clouds:
+		c.position.x += delta * 0.5
+		if c.position.x > 36.0:
+			c.position.x = -36.0
+		if c.position.y < _cam_y - 24.0:
+			c.position.y += 50.0
+	for k in _stars.size():
+		_stars[k].position.y = _cam_y + fposmod(k * 7.3 - _cam_y * 0.25, 40.0) - 20.0
+		_stars[k].material_override.albedo_color.a = clampf(high * 2.4 - 1.0, 0.0, 0.9)
 	for lane in lanes:
-		var pairs: Array = lane["p3"]
-		for p in lane["plats"]:
-			p["_seen3"] = Engine.get_process_frames()
-			if not p.has("_n3"):
-				p["_n3"] = v.box(Vector3(COL_W * PLAT_W * 1.6, 0.22, 1.2), PLAT_COLORS.get(p["kind"], Color.WHITE), Vector3.ZERO, true)
-				pairs.append([p, p["_n3"]])
-			var m: MeshInstance3D = p["_n3"]
-			m.visible = not p["gone"]
-			m.position = Vector3(lane["cx3"] + (p["x"] - 0.5) * COL_W, p["y"] / U, 0)
-			if p["kind"] == "ghost":
-				m.material_override.albedo_color = Color(PLAT_COLORS["ghost"], 0.85 if _solid(p) else 0.2)
+		for n in [lane["back3"]] + lane["rails3"]:
+			n.position.y = _cam_y
+		var pairs: Array = lane["pl3"]
+		if not ended:
+			for p in lane["plats"]:
+				if not p.has("n3"):
+					p["n3"] = _plat_node(s, p["kind"])
+					pairs.append([p, p["n3"]])
 		for pr in pairs.duplicate():
-			if pr[0].get("_seen3", -1) != Engine.get_process_frames():
+			var p: Dictionary = pr[0]
+			if p["gone"] or not lane["plats"].has(p) or not alive(lane):
 				pr[1].queue_free()
 				pairs.erase(pr)
+				continue
+			pr[1].position = _at(lane, p["x"], p["y"]) + Vector3(0, -0.25, 0)
+			if p.has("boing"):
+				var k: float = t - p["boing"]
+				pr[1].scale.y = 1.0 - 0.45 * exp(-k * 6.0) * cos(k * 26.0)
+			if p["kind"] == "blink":      # flickers just before it goes off
+				var left := _blink(p)
+				var on := left > 0.45 or (left > 0.0 and int(left * 14.0) % 2 == 0)
+				for c in pr[1].get_child_count():
+					pr[1].get_child(c).visible = on == (c > 0)
 		var n: Node3D = lane["n3"]
-		n.position = Vector3(lane["cx3"] + (lane["x"] - 0.5) * COL_W, lane["y"] / U, 0)
-		var sq: Vector2 = lane["squash"]
-		n.scale = Vector3(sq.x, sq.y, 1.0)
-		n.visible = lane["alive"]
-		if lane["alive"]:
-			top = maxf(top, lane["y"] / U)   # follow the leader
-	_cam_y3 = lerpf(_cam_y3, top, minf(1.0, delta * 2.0))
-	var dist := 14.0 + lanes.size() * 3.0
-	v.aim(Vector3(0, _cam_y3 + 2.0, dist), Vector3(0, _cam_y3 + 2.0, 0))
+		n.visible = alive(lane)
+		n.position = _at(lane, lane["x"], lane["y"])
+		s.squash(n, lane["squash"])
+		s.sprite_of(n).flip_h = lane["face_r"]
+
+func _plat_node(s, kind: String) -> Node3D:
+	var n := Node3D.new()
+	s.world.add_child(n)
+	var w := _col_w * PLAT_W
+	var col: Color = PLAT_COLORS[kind]
+	if kind == "cloud":
+		for k in 3:
+			var b: MeshInstance3D = s.ball(w * 0.26, col, Vector3((k - 1) * w * 0.3, 0, 0), true, n)
+			b.scale.y = 0.7
+		return n
+	if kind == "spring":      # a gold pad on a steel coil, on a little foot
+		for part in [[w, 0.36, 0.07, col], [w * 0.7, 0.3, -1.5, col.darkened(0.3)]]:
+			s.box(Vector3(part[0] + 0.24, part[1] + 0.24, 1.5), INK, Vector3(0, part[2], -0.1), true, n)
+			s.box(Vector3(part[0], part[1], 1.5), part[3], Vector3(0, part[2], 0), true, n)
+		for k in 5:
+			var at := Vector3(0, -0.25 - k * 0.26, 0)
+			var tilt := 0.3 if k % 2 else -0.3
+			s.box(Vector3(w * 0.5 + 0.14, 0.32, 0.3), INK, at + Vector3(0, 0, -0.3), true, n).rotation.z = tilt
+			s.box(Vector3(w * 0.5, 0.17, 0.3), Color("e8eef8"), at + Vector3(0, 0, 0.1), true, n).rotation.z = tilt
+		return n
+	if kind == "blink":       # what's left of it while it's off
+		s.box(Vector3(w, 0.5, 0.2), Color(col, 0.22), Vector3.ZERO, true, n)
+	s.box(Vector3(w + 0.24, 0.74, 1.5), INK, Vector3(0, -0.02, -0.1), true, n)
+	s.box(Vector3(w, 0.5, 1.5), col.darkened(0.25), Vector3(0, 0, 0), true, n)
+	s.box(Vector3(w, 0.22, 1.6), col.lightened(0.15), Vector3(0, 0.15, 0), true, n)
+	match kind:
+		"crumble":
+			for x in [-0.22, 0.14]:
+				s.box(Vector3(0.12, 0.5, 0.1), INK, Vector3(x * w, 0, 0.8), true, n)
+		"trap":
+			for k in 4:
+				s.cone(0.26, 0.02, 0.75, Color("08070c"), Vector3((k - 1.5) * w * 0.24, 0.6, 0.2), n, true)
+		"rocket":
+			s.cone(0.4, 0.05, 1.0, Color.WHITE, Vector3(0, 0.75, 0), n, true)
+		"move":
+			for x in [-1, 1]:
+				s.cone(0.2, 0.2, 0.2, Color.WHITE, Vector3(x * w * 0.35, 0, 0.8), n, true)
+	return n
+
+# A red edge under anyone about to drop off the screen.
+func _draw_hud(c: Control) -> void:
+	for lane in survivors():
+		var near := 1.0 - clampf((lane["y"] - _floor) / 170.0, 0.0, 1.0)
+		if near > 0.0:
+			var a: Vector2 = stage.screen(Vector3(lane["cx3"] - _col_w * 0.5, _cam_y, 0))
+			var b: Vector2 = stage.screen(Vector3(lane["cx3"] + _col_w * 0.5, _cam_y, 0))
+			for k in 6:
+				c.draw_rect(Rect2(a.x, size.y - (k + 1) * 9.0, b.x - a.x, (k + 1) * 9.0), Color(1.0, 0.15, 0.2, near * 0.16))

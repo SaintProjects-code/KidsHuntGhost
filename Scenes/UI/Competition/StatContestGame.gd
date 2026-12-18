@@ -1,23 +1,20 @@
 extends CompGame
-## The quick stat contests (Haunted Dash, Coffin Lift, Spooky Stare-Down,
-## Midnight Marathon, Moonlight Pageant), played out in three paced steps:
-##   1) ROLL — every player rolls their die (humans press their key or click
-##      their column; CPUs roll on their own)
-##   2) PERFORM — the spirits really do the event as their score counts up:
-##        spd / hp_stat → a RACE: everyone runs down a shared track
-##        atk           → a LIFT: each spirit pumps a barbell, one rep per point
-##        beauty        → a PAGEANT: three judges (each loves one stat) score
-##                        the spirits one at a time from their stand
-##        def           → each spirit climbs its column's glowing track
-##   3) RESULTS — placings are revealed from last to first
-## `stat` / `label` / `event_name` are set before setup().
+## The quick stat contests. Everyone rolls a die; score = stat × 2 + stars +
+## roll. Then the spirits perform and drop out one by one, weakest first, until
+## one is left standing:
+##   spd / hp_stat → a RACE ahead of the purple mist; it swallows the slowest
+##   atk           → COFFIN LIFT: hold it up, rep after rep
+##   def           → a STARE-DOWN with a ghost that grows and grows
+##   beauty        → a PAGEANT: three judges (each loves one stat) vote, then
+##                   the spirits leave the stage from the bottom up
+## `stat` / `label` are set before setup().
 
-const PERFORM_TIME := 3.6
-const REVEAL_GAP := 0.75
-const RACE_TIME := 5.0            # races and lifts run a little longer to be watched
-const PAGEANT_WALK := 0.7         # pageant: walk to the spotlight…
-const PAGEANT_VOTE := 0.6         # …each judge's card…
+const ROLL_TIME := 10.0           # then your die is rolled for you
+const SHOW_TIME := 13.0           # how long the winner's performance takes
+const PAGEANT_WALK := 0.6         # pageant: to the spotlight…
+const PAGEANT_VOTE := 0.5         # …each judge's card…
 const PAGEANT_HOLD := 0.6         # …then a beat before the next spirit
+const CUT_GAP := 1.1              # between two spirits leaving the stage
 # Pageant judges (portraits are placeholder trainer art; names are ours).
 const JUDGES := [
 	{"name": "Count Cobweb", "art": ["karen", "acetrainer"]},
@@ -28,72 +25,47 @@ const JUDGE_STATS := {"atk": "ATK", "def": "DEF", "spd": "SPD", "hp_stat": "HP"}
 
 var stat := "spd"
 var label := "Speed"
-var event_name := "Contest"
-var _phase := "roll"       # roll / perform / results
+var _phase := "roll"              # roll / perform / cut
 var _phase_t := 0.0
-var _revealed := 0
-var _max_score := 1
+var _count := 0.0                 # the performance's running score
+var _best := 1.0
 var _judges: Array = []           # pageant: {name, tex, likes}
+var _cuts := 0
 
 func _init_game() -> void:
-	layout = Layout.COLUMNS
 	use_countdown = false
-	how_to = "Score = %s × 2 + stars + a die roll. Roll your die, then watch your spirit perform!" % label
-	custom_minimum_size = Vector2(640, 440)
+	action_name = "ROLL!"
+	how_to = "Roll your die:  %s × 2 + stars + roll.\nThe weakest drop out until one is left!" % label
 	if stat == "beauty":
 		var likes: Array = JUDGE_STATS.keys()
 		likes.shuffle()
 		for k in JUDGES.size():
 			_judges.append({"name": JUDGES[k]["name"], "tex": GameData.trainer_texture(JUDGES[k]["art"]), "likes": likes[k]})
-		how_to = "Three judges each love one stat (%s). Score = their votes + stars + a die roll!" % \
-			", ".join(_judges.map(func(j): return JUDGE_STATS[j["likes"]]))
-	for lane in lanes:
+		how_to = "Three judges love  %s.\nTheir votes + stars + your roll — the lowest leave first!" % ", ".join(_judges.map(func(j): return JUDGE_STATS[j["likes"]]))
+	# a tiny hidden edge, so two spirits never tie
+	var edge := range(lanes.size())
+	edge.shuffle()
+	for i in lanes.size():
+		var lane: Dictionary = lanes[i]
 		var s: Dictionary = lane["spirit"]
-		var die := DiceView.new(64)
-		add_child(die)
 		var votes: Array = _judges.map(func(j): return int(s.get(j["likes"], 0)))
 		var base := int(s.get(stat, 0)) * 2 + int(s.get("stars", 0))
 		if stat == "beauty":
 			base = votes.reduce(func(a, v): return a + v, 0) + int(s.get("stars", 0))
-		lane.merge({"base": base, "votes": votes, "roll": 0, "rolled": false,
-			"rolling": false, "die": die, "show": 0.0, "place": 0,
-			"cpu_wait": randf_range(0.9, 2.2)})
+		lane.merge({"base": base, "votes": votes, "roll": 0, "rolled": false, "rolling": false,
+			"edge": edge[i] * 0.1, "show": 0.0, "cpu_wait": randf_range(0.4, 1.4)})
+		lane["hearts"] = 1
 
-func _is_race() -> bool:
-	return stat == "spd" or stat == "hp_stat"
+func score(lane: Dictionary) -> float:
+	return float(lane["base"]) + float(lane["roll"]) + float(lane["edge"])
 
-func _perform_time() -> float:
-	if stat == "beauty":
-		return lanes.size() * (PAGEANT_WALK + JUDGES.size() * PAGEANT_VOTE + PAGEANT_HOLD)
-	return RACE_TIME if _is_race() or stat == "atk" else PERFORM_TIME
+func status(lane: Dictionary) -> String:
+	if _phase == "roll":
+		return "%d + 🎲" % lane["base"] if not lane["rolled"] else "%d + %d" % [lane["base"], lane["roll"]]
+	return str(int(lane["show"]))
 
-# Pageant timeline: whose turn it is (-1 = done) and how many votes are shown.
-func _pageant_at(time: float) -> Vector2i:
-	var per := PAGEANT_WALK + JUDGES.size() * PAGEANT_VOTE + PAGEANT_HOLD
-	var who := int(time / per)
-	if who >= lanes.size():
-		return Vector2i(-1, JUDGES.size())
-	var into := time - who * per
-	return Vector2i(who, clampi(int((into - PAGEANT_WALK) / PAGEANT_VOTE) + 1, 0, JUDGES.size()) if into > PAGEANT_WALK else 0)
-
-func keys_text(lane: Dictionary) -> String:
-	return "press %s to roll your die (or click your column)" % Controls.key_name(lane["slot"], "action")
-
-func _process(delta: float) -> void:
-	for i in lanes.size():   # keep each die centred in its column (3D: over its spirit)
-		var n3 = lanes[i].get("n3")
-		if stage3d and n3 is Node3D and (n3 as Node3D).is_inside_tree():
-			lanes[i]["die"].position = stage3d.screen_in((n3 as Node3D).global_position + Vector3(0, 4.2, 0), self) - Vector2(32, 32)
-			continue
-		var r := lane_rect(i)
-		lanes[i]["die"].position = Vector2(r.get_center().x - 32, r.position.y + r.size.y * 0.42)
-	super._process(delta)
-
-func _score(lane: Dictionary) -> int:
-	return int(lane["base"]) + int(lane["roll"])
-
-func _on_action(lane: Dictionary, action: String) -> void:
-	if action == "action" and _phase == "roll":
+func _on_action(lane: Dictionary, _action: String) -> void:
+	if _phase == "roll":
 		_roll(lane)
 
 func _roll(lane: Dictionary) -> void:
@@ -110,349 +82,214 @@ func _tick(delta: float) -> void:
 	match _phase:
 		"roll":
 			for lane in lanes:
-				if not lane["human"] and not lane["rolled"] and not lane["rolling"]:
-					lane["cpu_wait"] -= delta
-					if lane["cpu_wait"] <= 0.0:
-						_roll(lane)
-			if lanes.all(func(l): return l["rolled"]) and _phase_t > 0.5:
-				_max_score = 1
-				for lane in lanes:
-					_max_score = maxi(_max_score, _score(lane))
+				lane["cpu_wait"] -= delta
+				if (not lane["human"] and lane["cpu_wait"] <= 0.0) or _phase_t > ROLL_TIME:
+					_roll(lane)
+			if lanes.all(func(l): return l["rolled"]):
+				_best = lanes.map(score).max()
 				_phase = "perform"
-				_phase_t = 0.0
+				_phase_t = -0.4
+				for lane in lanes:
+					lane["die"].visible = false
 				Sfx.play("go")
 		"perform":
 			if stat == "beauty":
 				_tick_pageant()
-			else:
-				var k := clampf(_phase_t / _perform_time(), 0.0, 1.0)
-				# races run at a steady pace (the fastest crosses the line last
-				# frame); the column events ease out like a meter filling
-				var eased := k if _is_race() else 1.0 - pow(1.0 - k, 3.0)
-				for lane in lanes:
-					var before: int = int(lane["show"])
-					lane["show"] = _score(lane) * eased
-					if int(lane["show"]) != before and int(lane["show"]) > 0:
-						Sfx.play("tick", 0.8 + lane["show"] / float(_max_score), -10.0)
-			if _phase_t > _perform_time() + 0.6:
-				_phase = "results"
-				_phase_t = 0.0
-		"results":
-			var order := ranks()
-			var want := mini(order.size(), int(_phase_t / REVEAL_GAP) + 1)
-			while _revealed < want:
-				# reveal from LAST place up to the winner
-				var place := order.size() - _revealed
-				var placed: Dictionary = _lane_by_idx(order[place - 1])
-				placed["place"] = place
-				_revealed += 1
-				Sfx.play("win" if place == 1 else "points", 1.0 if place == 1 else 0.9 + 0.1 * (order.size() - place))
-			if _revealed >= order.size() and _phase_t > order.size() * REVEAL_GAP + 0.6:
-				finish()
+				return
+			# starts at a jog, then slows down towards the finale
+			var k := clampf(_phase_t / SHOW_TIME, 0.0, 1.0)
+			var was := int(_count)
+			_count = _best * 1.05 * (1.0 - pow(1.0 - k, 1.5))
+			if int(_count) != was:
+				Sfx.play("tick", 0.8 + k, -10.0)
+			for lane in survivors():
+				lane["show"] = minf(_count, score(lane))
+				if _count > score(lane):
+					knock_out(lane)
+		"cut":
+			if _phase_t >= CUT_GAP * (_cuts + 1):
+				_cuts += 1
+				var worst: Dictionary = {}
+				for lane in survivors():
+					if worst.is_empty() or score(lane) < score(worst):
+						worst = lane
+				knock_out(worst)
 
-# Votes appear judge by judge; the die and stars join the total once a
-# spirit's judging is over.
+# Pageant: whose turn it is (-1 = all done) and how many votes are shown.
+func _pageant_at() -> Vector2i:
+	if _phase != "perform" or _phase_t < 0.0:
+		return Vector2i(-1, 0)
+	var per := PAGEANT_WALK + JUDGES.size() * PAGEANT_VOTE + PAGEANT_HOLD
+	var who := int(_phase_t / per)
+	if who >= lanes.size():
+		return Vector2i(-1, 0)
+	var into := _phase_t - who * per - PAGEANT_WALK
+	return Vector2i(who, clampi(int(into / PAGEANT_VOTE) + 1, 0, JUDGES.size()) if into > 0.0 else 0)
+
 func _tick_pageant() -> void:
-	var at := _pageant_at(_phase_t)
-	for i in lanes.size():
-		var lane: Dictionary = lanes[i]
-		var before := int(lane["show"])
-		if at.x == -1 or i < at.x:
-			lane["show"] = float(_score(lane))
-		elif i == at.x:
-			lane["show"] = float(lane["votes"].slice(0, at.y).reduce(func(a, v): return a + v, 0))
-		if int(lane["show"]) != before:
-			Sfx.play("points" if i != at.x else "tick", 0.9 + 0.1 * at.y)
+	var at := _pageant_at()
+	if at.x >= 0:
+		var lane: Dictionary = lanes[at.x]
+		var sum: float = lane["votes"].slice(0, at.y).reduce(func(a, v): return a + v, 0)
+		if sum != lane["show"]:
+			lane["show"] = sum
+			Sfx.play("points", 0.9 + 0.1 * at.y)
+		return
+	if _phase_t > 1.0:
+		for lane in lanes:      # the die and the stars join the total
+			lane["show"] = floorf(score(lane))
+		_phase = "cut"
+		_phase_t = -0.6
 
-func ranks() -> Array:
-	var sorted := lanes.duplicate()
-	sorted.sort_custom(func(a, b): return _score(a) > _score(b))
-	return sorted.map(func(l): return l["idx"])
+# ── 3D ────────────────────────────────────────────────────────────────────────
+const RUN_X := -13.0
+const RUN := 29.0
+var _ghost: Node3D
+var _mist: Node3D
+var _spot: MeshInstance3D
+var _votes_seen := Vector2i(-1, 0)
+var _band := 4.0
 
-func result_text() -> String:
-	var best := _lane_by_idx(ranks()[0])
-	return "🏆 %s wins the %s!" % [best["name"], event_name]
-
-func _draw_game() -> void:
-	if _phase != "roll":
-		if _is_race():
-			_draw_race()
-			_draw_title()
-			return
-		if stat == "beauty":
-			_draw_pageant()
-			_draw_title()
-			return
-	for i in lanes.size():
-		var lane: Dictionary = lanes[i]
-		var r := lane_rect(i)
-		var s: Dictionary = lane["spirit"]
-		lane_card(lane, r, Color("150f33"), Color("2b1d55"))
-		nameplate(lane, r.position + Vector2(10, 6), "")
-		# the track: a glowing column the spirit climbs during PERFORM (lifters stand instead)
-		var track := Rect2(r.get_center().x - 10, r.position.y + 54, 20, r.size.y - 120)
-		var climbs := stat != "atk"
-		if climbs:
-			rrect(track, Color(0, 0, 0, 0.45), 10, 1, Color(1, 1, 1, 0.12))
-			for k in 5:
-				var ty := track.end.y - track.size.y * k / 4.0
-				draw_line(Vector2(track.position.x - 6, ty), Vector2(track.end.x + 6, ty), Color(1, 1, 1, 0.1), 1.0)
-		var frac: float = float(lane["show"]) / float(maxi(1, _max_score + 2))
-		if frac > 0.0 and climbs:
-			var h := (track.size.y - 4) * frac
-			rrect(Rect2(track.position.x + 2, track.end.y - 2 - h, track.size.x - 4, h), Color(lane["color"], 0.85), 8)
-		var climber := Vector2(track.get_center().x, track.end.y - (track.size.y - 4) * frac - 18)
-		if _phase != "roll" and stat == "atk":
-			_draw_lifter(lane, i, r)
-		elif _phase != "roll":
-			var bob := sin(t * 10.0 + i) * 2.0 if _phase == "perform" else 0.0
-			draw_spirit(lane, climber + Vector2(0, bob), 20)
-			text(Vector2(r.position.x, climber.y - 30), "%d" % int(lane["show"]), 22, UIKit.GOLD, r.size.x, 5)
-		else:
-			draw_spirit(lane, Vector2(r.get_center().x, r.position.y + 90), 26)
-			var prompt := "%s %d ×2 + ★%d" % [label.to_upper(), int(s.get(stat, 0)), int(s.get("stars", 0))]
-			if stat == "beauty":
-				prompt = "judges' votes %d + ★%d" % [int(lane["base"]) - int(s.get("stars", 0)), int(s.get("stars", 0))]
-			text(Vector2(r.position.x, r.position.y + 140), prompt, 14, Color(1, 1, 1, 0.9), r.size.x, 3)
-			var hint: String = "🎲 %d!" % lane["roll"] if lane["rolled"] else \
-				("press %s / click" % Controls.key_name(lane["slot"], "action") if lane["human"] else "CPU rolling…")
-			text(Vector2(r.position.x, r.position.y + r.size.y * 0.42 + 92), hint, 15,
-				UIKit.GOLD if lane["rolled"] else Color(0.75, 0.9, 1.0, 0.6 + 0.4 * sin(t * 6.0)), r.size.x, 3)
-		# hide the die once the performance starts
-		lane["die"].visible = _phase == "roll"
-		if lane["place"] > 0:
-			var medal: String = ["🥇", "🥈", "🥉"][lane["place"] - 1] if lane["place"] <= 3 else ORDINAL[lane["place"] - 1]
-			rrect(Rect2(r.get_center().x - 50, r.end.y - 58, 100, 44), Color(0.06, 0.04, 0.14, 0.9), 14, 2,
-				Color(UIKit.GOLD if lane["place"] == 1 else Color(1, 1, 1, 0.3)))
-			text(Vector2(r.position.x, r.end.y - 28), "%s  %d" % [medal, _score(lane)], 20,
-				UIKit.GOLD if lane["place"] == 1 else Color.WHITE, r.size.x, 4)
-	_draw_title()
-
-func _draw_title() -> void:
-	var title: String = {"roll": "%s — roll your dice!" % event_name, "perform": "%s!" % event_name,
-		"results": "Results"}[_phase]
-	rrect(Rect2(size.x * 0.5 - 160, 2, 320, 26), Color(0.05, 0.04, 0.12, 0.8), 13)
-	text(Vector2(size.x * 0.5 - 160, 21), title, 15, UIKit.GOLD, 320, 0)
-
-func _medal(place: int) -> String:
-	return ["🥇", "🥈", "🥉"][place - 1] if place <= 3 else ORDINAL[place - 1]
-
-# ── RACE: one shared track, a lane per runner, left → right ──────────────────
-func _draw_race() -> void:
-	var area := Rect2(16, 36, size.x - 32, size.y - 48)
-	grad_rect(area, Color("1d1440"), Color("0d0a20"))
-	# moon + distant hills for the haunted night
-	glow(Vector2(area.end.x - 70, area.position.y + 40), 26, Color(1, 0.95, 0.7, 0.5), 6)
-	draw_circle(Vector2(area.end.x - 70, area.position.y + 40), 20, Color("fff3c4"))
+func _build_3d(s) -> void:
 	var n := lanes.size()
-	var top := area.position.y + 74
-	var lane_h := (area.end.y - top - 10) / float(maxi(1, n))
-	var start_x := area.position.x + 120
-	var finish_x := area.end.x - 46
+	var race := stat in ["spd", "hp_stat"]
+	var gap := minf(38.0 / n, 9.0)
+	s.ground(place, {"spd": 0.0, "hp_stat": 0.75, "atk": 0.3, "def": 0.8, "beauty": 0.6}[stat])
+	if not race:
+		s.aim(s.LOW_FROM, s.LOW_AT)
+	match stat:
+		"spd", "hp_stat": _build_race(s)
+		"atk":
+			s.patch(Vector2(n * gap + 1, 12), Color("3b3350"), Vector3(0, 0, 2))
+			s.frame(Vector2(n * gap + 1, 12), Color.WHITE, Vector3(0, 0, 2))
+		"def":
+			s.glow(16.0, Color("6a3fb0"), Vector3(0, 0.1, -4))
+			_ghost = s.spirit("Haunty", Color("f3e6ff"), Vector3(0, 0, -5), 2.2)
+		"beauty": _build_pageant(s)
 	for i in n:
 		var lane: Dictionary = lanes[i]
-		var row := Rect2(area.position.x + 6, top + i * lane_h, area.size.x - 12, lane_h - 4)
-		rrect(row, Color("3a2a1e") if i % 2 == 0 else Color("33251a"), 8, 1, Color(lane["color"], 0.5))
-		for k in 12:   # track markings scroll past while running
-			var mx := start_x + fposmod(k * 60.0 - (t * 120.0 if _phase == "perform" else 0.0), finish_x - start_x)
-			draw_line(Vector2(mx, row.get_center().y), Vector2(mx + 22, row.get_center().y), Color(1, 1, 1, 0.12), 2.0)
-		text(Vector2(row.position.x + 10, row.get_center().y + 6), lane["name"], 15, lane["color"].lightened(0.3), -1, 3)
-	# start + checkered finish lines
-	draw_line(Vector2(start_x, top), Vector2(start_x, top + n * lane_h - 4), Color(1, 1, 1, 0.5), 3.0)
-	for k in int((n * lane_h) / 10.0):
+		var x: float = s.lane_x(i, n, gap)
+		var at := Vector3(x, 0, 5.0)
+		var size := clampf(gap / 9.0, 0.6, 1.0) * 0.8
+		if race:
+			at = Vector3(RUN_X, 0, s.lane_x(i, n, _band) + 1.6 + _band * 0.2)
+			size = clampf(_band / 7.0, 0.42, 0.7)
+		lane["home3"] = at
+		lane["area"] = Rect2(x - gap * 0.5, -16, gap, 30) if not race else Rect2(-24, at.z - _band * 0.7, 48, _band)
+		add_spirit(s, lane, at, size, race, {"spd": 4.5, "hp_stat": 4.5, "atk": 9.5}.get(stat, 5.4) * size)
+		if not race:
+			s.glow(3.0, Color(lane["color"]).darkened(0.35), at + Vector3(0, 0.08, 0))
+		if stat == "atk":
+			lane["cof3"] = _coffin(s, size / 0.8)
+		var die := DiceView.new(60)
+		lane["die"] = die
+		add_child(die)
+
+func _build_race(s) -> void:
+	var n := lanes.size()
+	_band = minf(19.0 / n, 5.0)
+	for i in n:
+		var z: float = s.lane_x(i, n, _band) + 1.6
+		s.patch(Vector2(40, _band - 0.2), Color("a8604a") if i % 2 else Color("b56a52"), Vector3(0, 0, z))
+		s.patch(Vector2(40, 0.14), Color.WHITE, Vector3(0, 0, z - _band * 0.5), 2)
+		s.patch(Vector2(1.6, _band - 0.2), Color(lanes[i]["color"], 0.8), Vector3(-19.0, 0, z), 2)
+	s.patch(Vector2(40, 0.14), Color.WHITE, Vector3(0, 0, 1.6 + n * _band * 0.5), 2)
+	for k in int(n * _band):       # chequered finish
 		for c in 2:
-			draw_rect(Rect2(finish_x + c * 8, top + k * 10, 8, 10), Color.WHITE if (k + c) % 2 == 0 else Color.BLACK)
-	text(Vector2(finish_x - 40, top - 8), "FINISH", 13, UIKit.GOLD, 96, 3)
-	for i in n:
-		var lane: Dictionary = lanes[i]
-		var frac: float = clampf(float(lane["show"]) / float(maxi(1, _max_score)), 0.0, 1.0)
-		var cy := top + i * lane_h + (lane_h - 4) * 0.5
-		var x := start_x + 22 + (finish_x - start_x - 40) * frac
-		var running: bool = _phase == "perform" and frac < 1.0
-		var hop := absf(sin(t * 14.0 + i * 1.7)) * 7.0 if running else 0.0
-		if running:   # dust puffs kicked up behind
-			for k in 3:
-				var dx := 14.0 + k * 9.0 + fposmod(t * 40.0 + k * 7.0, 9.0)
-				draw_circle(Vector2(x - dx, cy + 12), 4.0 - k, Color(0.8, 0.7, 0.55, 0.35 - k * 0.1))
-		var r := minf(20.0, lane_h * 0.36)
-		draw_spirit(lane, Vector2(x, cy - hop), r, Color.WHITE, Vector2(1.0 + hop * 0.01, 1.0 - hop * 0.01))
-		text(Vector2(x - 40, cy - r - 6 - hop), "%d" % int(lane["show"]), 15, UIKit.GOLD, 80, 3)
-		lane["die"].visible = false
-		if lane["place"] > 0:
-			text(Vector2(finish_x - 110, cy + 7), "%s %d" % [_medal(lane["place"]), _score(lane)], 18,
-				UIKit.GOLD if lane["place"] == 1 else Color.WHITE, -1, 4)
+			s.patch(Vector2(0.8, 0.8), Color.WHITE if (k + c) % 2 else INK, Vector3(RUN_X + RUN + 1.6 + c * 0.8, 0, 1.6 - n * _band * 0.5 + 0.5 + k), 3)
+	_mist = Node3D.new()
+	s.world.add_child(_mist)
+	for k in 110:     # behind its front it fills the whole track
+		var puff: MeshInstance3D = s.ball(randf_range(1.2, 2.4), Color("7a4fc4").lerp(Color("a67df0"), randf()), Vector3(-6.0 - randf() * 34.0, 0.9, 1.6 + randf_range(-0.5, 0.5) * n * _band), true, _mist)
+		puff.scale.y = 0.5
+	for k in 34:
+		var b: MeshInstance3D = s.ball(randf_range(1.3, 2.2), Color("7a4fc4") if k % 2 else Color("9a6be0"), Vector3(-randf() * 7.0, randf_range(0.3, 1.0), 1.6 + randf_range(-0.55, 0.55) * n * _band), true, _mist)
+		b.scale.y = 0.7
+	s.box(Vector3(40, 0.6, n * _band + 3.0), Color("7a4fc4"), Vector3(-22.5, 0.5, 1.6), true, _mist)
 
-# ── LIFT: the spirit pumps a barbell — one rep for every point it scores ─────
-func _draw_lifter(lane: Dictionary, i: int, r: Rect2) -> void:
-	var show: float = lane["show"]
-	var reps := int(show)
-	var pumping: bool = _phase == "perform" and show < float(_score(lane)) - 0.01
-	# 0 = bar at the chest, 1 = locked out overhead
-	var lift := 0.5 - 0.5 * cos((show - floor(show)) * TAU) if pumping else (1.0 if _phase == "results" else 0.0)
-	var body := Vector2(r.get_center().x, r.end.y - 110)
-	var rad := minf(34.0, r.size.x * 0.22)
-	var bar_y := body.y - rad * 0.4 - lift * rad * 1.5
-	var half := minf(r.size.x * 0.42, 70.0)
-	var plate := 10.0 + int(lane["spirit"].get("atk", 1)) * 2.5   # heavier plates for stronger spirits
-	# arms (under the sprite), bar, plates
-	for side in [-1, 1]:
-		draw_line(body + Vector2(side * rad * 0.7, 0), Vector2(body.x + side * half * 0.55, bar_y), Color(lane["color"].lightened(0.3), 0.9), 5.0)
-	draw_spirit(lane, body, rad, Color.WHITE, Vector2(1.0 + lift * 0.06, 1.0 - lift * 0.06))
-	draw_line(Vector2(body.x - half, bar_y), Vector2(body.x + half, bar_y), Color("c9ced6"), 5.0)
-	for side in [-1, 1]:
-		for k in 2:
-			var px: float = body.x + side * (half - 6 - k * 9)
-			rrect(Rect2(px - 4, bar_y - plate * (1.0 - k * 0.25), 8, plate * 2 * (1.0 - k * 0.25)), Color("2a2a33") if k == 0 else Color("4a4a58"), 3, 1, Color(1, 1, 1, 0.2))
-	if pumping and lift > 0.9:
-		glow(Vector2(body.x, bar_y), 18, Color(UIKit.GOLD, 0.35), 4)
-	text(Vector2(r.position.x, r.position.y + 66), "Reps: %d" % reps, 22, UIKit.GOLD, r.size.x, 5)
-	if pumping:
-		text(Vector2(r.position.x, r.position.y + 92), ["HUP!", "HNNG!", "LIFT!"][reps % 3], 15, Color(1, 1, 1, 0.75), r.size.x, 3)
+func _coffin(s, size: float) -> Node3D:
+	var n := Node3D.new()
+	n.scale = Vector3.ONE * size
+	s.world.add_child(n)
+	s.box(Vector3(4.6, 0.9, 1.7), Color("6b4226"), Vector3.ZERO, false, n)
+	s.box(Vector3(4.9, 0.25, 1.95), Color("8a5a36"), Vector3(0, 0.5, 0), true, n)
+	s.box(Vector3(0.3, 0.12, 1.3), Color("ffd24d"), Vector3(-0.8, 0.68, 0), true, n)
+	s.box(Vector3(1.2, 0.12, 0.3), Color("ffd24d"), Vector3(-0.9, 0.68, 0), true, n)
+	return n
 
-# ── PAGEANT: judges' stand on top, spirits take the spotlight one by one ─────
-func _draw_pageant() -> void:
-	var area := Rect2(16, 36, size.x - 32, size.y - 48)
-	grad_rect(area, Color("2a1240"), Color("120820"))
-	var at := _pageant_at(_phase_t) if _phase == "perform" else Vector2i(-1, JUDGES.size())
-	# the judges' stand
-	var stand := Rect2(area.position.x + area.size.x * 0.12, area.position.y + 6, area.size.x * 0.76, 128)
-	rrect(Rect2(stand.position + Vector2(0, 74), Vector2(stand.size.x, 54)), Color("5a2d1a"), 10, 2, Color("c9893a"))
-	text(Vector2(stand.position.x, stand.position.y + 120), "✨ JUDGES ✨", 14, Color("ffd9a0"), stand.size.x, 3)
-	var jw := stand.size.x / float(JUDGES.size())
+func _build_pageant(s) -> void:
+	s.patch(Vector2(38, 9.5), Color("6a2748"), Vector3(0, 0, 3.6))
+	s.frame(Vector2(38, 9.5), Color("ffd24d"), Vector3(0, 0, 3.6))
+	s.patch(Vector2(5, 14), Color("c0283c"), Vector3(0, 0, 1.4), 1)       # red carpet
+	s.box(Vector3(17, 1.9, 1.4), Color("5a2d1a"), Vector3(0, 0.95, -5.2))
+	s.box(Vector3(17.6, 0.25, 1.8), Color("c9893a"), Vector3(0, 1.95, -5.2), true)
 	for k in _judges.size():
 		var j: Dictionary = _judges[k]
-		var c := Vector2(stand.position.x + jw * (k + 0.5), stand.position.y + 46)
-		draw_circle(c, 30, Color(0.1, 0.06, 0.18))
-		if j["tex"]:
-			var ts: Vector2 = j["tex"].get_size()
-			var sc := 56.0 / maxf(ts.x, ts.y)
-			draw_texture_rect(j["tex"], Rect2(c - ts * sc * 0.5, ts * sc), false)
-		text(Vector2(c.x - jw * 0.5, stand.position.y + 98), "%s ♥ %s" % [j["name"], JUDGE_STATS[j["likes"]]], 12, Color.WHITE, jw, 3)
-		# the score card this judge holds up for the spirit on stage
-		if at.x >= 0 and k < at.y:
-			var vote: int = lanes[at.x]["votes"][k]
-			var card := Rect2(c.x + 18, c.y - 44, 34, 30)
-			rrect(card, Color.WHITE, 5, 2, UIKit.GOLD)
-			text(Vector2(card.position.x, card.end.y - 7), str(vote), 20, Color("2a1240"), card.size.x, 0)
-	# the stage + spotlight
-	var stage_y := area.end.y - 64
-	rrect(Rect2(area.position.x + 30, stage_y + 20, area.size.x - 60, 26), Color("3b1f4f"), 8, 1, Color(1, 1, 1, 0.2))
-	var centre := Vector2(area.get_center().x, stage_y - 40)
-	if at.x >= 0:
-		draw_colored_polygon(PackedVector2Array([Vector2(centre.x - 18, stand.end.y), Vector2(centre.x + 18, stand.end.y),
-			Vector2(centre.x + 70, stage_y + 30), Vector2(centre.x - 70, stage_y + 30)]), Color(1, 0.95, 0.7, 0.10))
-	var n := lanes.size()
-	var wait_w := (area.size.x - 80) / float(maxi(1, n))
-	for i in n:
+		var x := (k - 1) * 5.8
+		var n: Node3D = s.figure(j["tex"], "judge %s" % j["name"], Color("ffe9a8"), Vector3(x, 0.9, -6.3), 0.5)
+		n.get_node("Shadow").visible = false
+		s.tag(Vector3(x, 0, -4.2), "♥ %s" % JUDGE_STATS[j["likes"]], Color("ffb0c8"), 0.0, 17)
+	_spot = s.glow(4.5, Color("ffe6a0"), Vector3(0, 0.15, 1.5))
+	_spot.visible = false
+
+func _process(delta: float) -> void:
+	super._process(delta)
+	for lane in lanes:      # each die lies in front of its spirit
+		lane["die"].position = stage.screen(lane["home3"] + Vector3(0, 0, 3.0)) - Vector2(30, 30) \
+			if stat not in ["spd", "hp_stat"] else stage.screen(lane["home3"] + Vector3(5.5, 0, -1.0)) - Vector2(30, 30)
+
+func _update_3d(s, delta: float) -> void:
+	var on := _phase == "perform" and _phase_t > 0.0 and not ended
+	for i in lanes.size():
 		var lane: Dictionary = lanes[i]
-		lane["die"].visible = false
-		var home := Vector2(area.position.x + 40 + wait_w * (i + 0.5), stage_y + 8)
-		var pos := home
-		var rad := 18.0
-		if i == at.x:
-			var per := PAGEANT_WALK + JUDGES.size() * PAGEANT_VOTE + PAGEANT_HOLD
-			var walk := clampf((_phase_t - i * per) / PAGEANT_WALK, 0.0, 1.0)
-			pos = home.lerp(centre, 1.0 - pow(1.0 - walk, 2.0))
-			rad = lerpf(18.0, 34.0, walk)
-			pos.y += sin(t * 5.0) * 3.0   # a little twirl on stage
-		var done: bool = at.x == -1 or i < at.x
-		draw_spirit(lane, pos, rad, Color(1, 1, 1, 1.0 if (done or i == at.x) else 0.75))
-		text(Vector2(home.x - wait_w * 0.5, stage_y + 44), lane["name"], 12, lane["color"].lightened(0.3), wait_w, 3)
-		if done or i == at.x:
-			text(Vector2(pos.x - 40, pos.y - rad - 8), "%d" % int(lane["show"]), 16, UIKit.GOLD, 80, 3)
-		if lane["place"] > 0:
-			text(Vector2(home.x - 50, home.y - 26), "%s %d" % [_medal(lane["place"]), _score(lane)], 16,
-				UIKit.GOLD if lane["place"] == 1 else Color.WHITE, 100, 4)
-
-# ── 3D (3D maps) ──────────────────────────────────────────────────────────────
-# The same three steps (roll → perform → results), staged in 3D:
-#   race (SPD / HP): lanes down a track · lift (ATK): a barbell, one rep per
-#   point · climb (DEF): up a glowing pillar · pageant: a stage, three judges.
-func _build_3d(v) -> void:
-	var n := lanes.size()
-	var gap := 3.4
-	v.sky(Color("2a2452"), 0.75)
-	match _kind3():
-		"race":
-			v.aim(Vector3(0, 12, 19), Vector3(0, 0, -9))
-			for i in n:
-				v.box(Vector3(3.2, 0.1, 40), Color("3a3266") if i % 2 else Color("443a74"), Vector3(v.lane_x(i, n, gap), -0.05, -16))
-			v.box(Vector3(n * gap, 0.12, 0.5), Color.WHITE, Vector3(0, 0, -32), true)
-		"lift":
-			gap = 4.4
-			v.aim(Vector3(0, 5, 12 + n * 2.0), Vector3(0, 2, 0))
-			v.box(Vector3(n * gap + 2, 0.3, 5), Color("3a3266"), Vector3(0, -0.15, 0))
-		"climb":
-			gap = 4.0
-			v.aim(Vector3(0, 6, 14 + n * 2.0), Vector3(0, 4, 0))
-			for i in n:
-				v.box(Vector3(0.6, 10, 0.6), Color("4a3a9a"), Vector3(v.lane_x(i, n, gap), 5, -0.8), true)
-		"pageant":
-			gap = 3.6
-			v.aim(Vector3(0, 5, 13 + n * 1.5), Vector3(0, 1.8, 0))
-			v.box(Vector3(n * gap + 4, 0.4, 6), Color("5a2a5a"), Vector3(0, -0.2, 0))
-			for k in _judges.size():
-				var jn: Node3D = v.spirit(_judges[k]["tex"], Color(0, 0, 0, 0), Vector3((k - 1) * 3.0, 0, -3.6), 0.03)
-				v.tag(jn, "%s (loves %s)" % [_judges[k]["name"], JUDGE_STATS[_judges[k]["likes"]]], Color("e8d0ff"), 2.6, 12)
-			_spot3 = v.lamp(Color("fff0c0"), Vector3(0, 5, 2.5), 0.0, 8)
-	for i in n:
-		var lane: Dictionary = lanes[i]
-		var x: float = v.lane_x(i, n, gap)
-		lane["x3"] = x
-		lane["n3"] = v.spirit(lane["tex"], lane["color"], Vector3(x, 0, 1.2), 0.03)
-		if _kind3() == "lift":
-			var bar := Node3D.new()
-			v.world.add_child(bar)
-			v.box(Vector3(2.2, 0.1, 0.1), Color("c8c8d0"), Vector3.ZERO, false, bar)
-			for sx in [-1.0, 1.0]:
-				v.ball(0.35, Color("33333a"), Vector3(sx * 1.1, 0, 0), false, bar)
-			lane["bar3"] = bar
-		lane["placed3"] = false
-		var l := lane
-		v.tag(lane["n3"], func(): return "%s  %s" % [l["name"], ("🎲 %d" % l["roll"]) if l["rolled"] and _phase == "roll" else str(int(l["show"])) if _phase != "roll" else key_hint(l)],
-			lane["color"].lightened(0.25), 2.3, 14)
-
-var _spot3: OmniLight3D
-var _votes_seen3 := Vector2i(-1, 0)
-
-func _kind3() -> String:
-	if stat == "beauty":
-		return "pageant"
-	if _is_race():
-		return "race"
-	return "lift" if stat == "atk" else "climb"
-
-func _update_3d(v, _delta: float) -> void:
-	var kind := _kind3()
-	for lane in lanes:
 		var n: Node3D = lane["n3"]
-		var x: float = lane["x3"]
-		var k: float = lane["show"] / float(maxi(1, _max_score))
-		match kind:
-			"race":
-				n.position = Vector3(x, absf(sin(t * 12.0 + lane["idx"])) * 0.3 if _phase == "perform" else 0.0, 1.2 - k * 33.0)
-			"lift":
-				var lift: float = absf(sin(lane["show"] * PI)) if _phase == "perform" else 0.0
-				lane["bar3"].position = Vector3(x, 1.7 + lift * 1.4, 1.2)
-				n.scale = Vector3(1.0 + (1.0 - lift) * 0.1, 1.0 - (1.0 - lift) * 0.1, 1.0)
-			"climb":
-				n.position = Vector3(x, k * 8.5, 1.2 - 1.6)
-			"pageant":
-				pass
-		if lane["place"] > 0 and not lane["placed3"]:
-			lane["placed3"] = true
-			var medal: String = ["🥇 1st", "🥈 2nd", "🥉 3rd"][lane["place"] - 1] if lane["place"] <= 3 else ORDINAL[lane["place"] - 1]
-			v.pop(n, medal, Color("ffd24d") if lane["place"] == 1 else Color.WHITE, 3.2, 3.0, 22)
-	if kind == "pageant":
-		var at := _pageant_at(_phase_t) if _phase == "perform" else Vector2i(-1, 0)
-		for i in lanes.size():
-			var star: bool = at.x == i
-			var n2: Node3D = lanes[i]["n3"]
-			n2.position = n2.position.lerp(Vector3(0, 0, 2.2) if star else Vector3(lanes[i]["x3"], 0, 0.6 if at.x >= 0 else 1.2), 0.12)
-		_spot3.light_energy = 3.0 if at.x >= 0 else 0.0
-		if at.x >= 0:
-			_spot3.position = lanes[at.x]["n3"].position + Vector3(0, 4, 1)
-			if at != _votes_seen3 and at.y > 0:
-				_votes_seen3 = at
-				var vote: int = lanes[at.x]["votes"][at.y - 1]
-				v.pop(Vector3((at.y - 2) * 3.0, 0, -3.6), "%d" % vote, Color("ffd24d"), 3.2, 1.2, 28)
+		var ok := alive(lane)
+		match stat:
+			"spd", "hp_stat":
+				if ok or not ended:
+					n.position.x = lane["home3"].x + lane["show"] / _best * RUN
+				if ok:
+					s.set_height(n, absf(sin(t * 13.0 + i * 1.7)) * 0.7 if on else 0.0)
+			"atk":
+				var rep := 0.5 - 0.5 * cos(_count * TAU)
+				# over its head, as seen from the camera; dropped once it gives up
+				var up: float = (4.4 + rep * 1.5) * lane["cof3"].scale.x if ok else 1.0
+				lane["up3"] = lerpf(lane.get("up3", up), up, minf(1.0, delta * 14.0))
+				if ok and on and score(lane) - _count < 1.5:
+					n.position.x = lane["home3"].x + sin(t * 45.0) * 0.12      # arms shaking
+				lane["cof3"].position = n.position + s.cam.transform.basis.y * lane["up3"]
+				lane["cof3"].rotation.z = 0.0 if ok else 0.12
+				if ok:
+					s.squash(n, Vector2(1.1 - rep * 0.1, 0.9 + rep * 0.1))
+			"def":
+				if ok and on:
+					n.position.x = lane["home3"].x + sin(t * 40.0) * 0.1 * clampf(2.5 - (score(lane) - _count), 0.0, 2.0)
+				elif not ok:
+					n.position.z = minf(8.5, n.position.z + delta * 8.0)        # backs away
+			"beauty":
+				var star: bool = _pageant_at().x == i
+				var to: Vector3 = Vector3(0, 0, 1.2) if star else lane["home3"]
+				n.position = n.position.lerp(to, minf(1.0, delta * 7.0))
+				if ok:
+					s.set_height(n, absf(sin(t * 5.0)) * 0.7 if star else 0.0)
+	if _mist:
+		_mist.position.x = lerpf(_mist.position.x, RUN_X - 3.4 + (_count / _best * RUN if _phase == "perform" else 0.0), minf(1.0, delta * 6.0)) if _phase_t != 0.0 else -24.0
+	if _ghost:
+		var grow := 0.55 + 0.65 * _count / _best
+		_ghost.scale = _ghost.scale.lerp(Vector3.ONE * grow, minf(1.0, delta * 4.0))
+		s.set_height(_ghost, 0.4 + sin(t * 3.0) * 0.4)
+	if _spot:
+		var at := _pageant_at()
+		_spot.visible = at.x >= 0
+		if at != _votes_seen:
+			_votes_seen = at
+			if at.x >= 0 and at.y > 0:
+				s.pop(Vector3((at.y - 2) * 5.8, 0.9, -6.3), "+%d" % lanes[at.x]["votes"][at.y - 1], Color("ffd24d"), 4.6, 1.0, 34)
+
+func _draw_hud(_c: Control) -> void:
+	var msg := ""
+	match _phase:
+		"roll": msg = "ROLL YOUR DICE!"
+		"cut": msg = "WHO STAYS ON STAGE?"
+		_: msg = "JUDGES ARE VOTING…" if stat == "beauty" else "%s  %d" % [label.to_upper(), int(_count)]
+	_plate(msg, Vector2(size.x * 0.5, size.y - 26), 20, Color.WHITE, GOLD)

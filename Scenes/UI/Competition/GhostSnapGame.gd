@@ -1,70 +1,91 @@
 extends CompGame
-## 📸 Ghost Snap — a timing game in open space. Each player has a haunted
-## panel where a ghost flits around in every direction; press your ACTION key
-## (or click your panel) to snap a photo when it's inside your camera frame.
-## Dead centre = PERFECT (3), inside = NICE (2), half in = BLURRY (1), else MISS.
-## Five shots each; the ghost speeds up and jinks after every shot.
-## SPD = a bigger frame; a high HP tier = a calmer (slower) ghost.
-## Most points wins (ties: whoever finished first).
+## 📸 Ghost Snap — a ghost flits round your patch, and your camera frame glides
+## around too: press when they line up. Dead centre = PERFECT (3), inside =
+## NICE (2), half in = BLURRY (1), a miss = nothing (and a longer wait). Most
+## points after a minute wins. The ghost gets a little quicker as time goes on.
+## After every photo the camera has to recharge (the bar under the frame).
+## ATK + DEF = a bigger camera frame, SPD = the frame moves faster,
+## DEF = the camera recharges faster.
 
-const SHOTS := 5
-const COOLDOWN := 0.6
-const GHOST_R := 0.07         # ghost radius, fraction of the panel's short side
-const TIME_LIMIT := 32.0
+const MISS_WAIT := 1.5          # × the recharge after a miss
+const GHOST_R := 0.09           # ghost radius, as a fraction of the patch's height
+const PERFECT := 0.32           # the PERFECT spot, as a part of the frame
+const SHOTS := ["MISS!", "BLURRY", "NICE!", "PERFECT!"]
+const SHOT_COLORS := [Color("ff6a6a"), Color("c8c8e0"), Color("7be0a0"), Color("ffd24d")]
+
+var _patch := Vector2(18, 8)
 
 func _init_game() -> void:
-	layout = Layout.GRID
-	record_key = "ghost_snap"
-	how_to = "Snap the ghost when it's inside your frame! 5 shots — dead centre scores PERFECT."
-	custom_minimum_size = Vector2(640, 440)
+	record_key = "ghost_snap_points"
+	action_name = "SNAP!"
+	time_limit = 60.0
+	how_to = "Your camera frame and the ghost both move —\nsnap when the ghost is inside the frame! Most points wins."
+	var n := lanes.size()
+	_patch = Vector2(13.0 if n > 4 or n == 3 else 17.5, 7.6 if n > 3 else 13.0)
 	for lane in lanes:
 		var s: Dictionary = lane["spirit"]
-		var calm := 1.12 - int(s.get("hp_stat", 2)) * 0.04   # HP 1 → ×1.08 … 6 → ×0.88
 		var a := randf() * TAU
+		var b := randf() * TAU
 		lane.merge({
-			"g": Vector2(randf_range(0.2, 0.8), randf_range(0.25, 0.8)),
-			"v": Vector2(cos(a), sin(a)) * randf_range(0.32, 0.4) * calm,
-			"frame": 0.2 + int(s.get("spd", 2)) * 0.022,       # half-size of the frame (fraction)
-			"wobble": randf() * TAU, "shots": [], "cool": 0.0, "done_t": -1.0,
-			"flash": 0.0, "pop": "", "pop_t": 0.0, "trail": [],
-			"aim": randf_range(0.15, 0.5), "react": randf_range(0.05, 0.15), "wait": 0.0,
+			"g": Vector2(randf_range(-0.6, 0.6), randf_range(-0.3, 0.3)),   # the ghost, in patch heights from the middle
+			"v": Vector2(cos(a), sin(a)) * 1.25,
+			"c": Vector2.ZERO,                                              # the camera frame's middle
+			"cv": Vector2(cos(b), sin(b)) * (0.65 + int(s.get("spd", 3)) * 0.1),
+			"frame": 0.13 + (int(s.get("atk", 3)) + int(s.get("def", 3))) * 0.014,   # half the frame's side
+			"recharge": 1.55 - int(s.get("def", 3)) * 0.11,      # seconds after a photo
+			"wobble": randf() * TAU, "points": 0, "cool": 0.8, "shots": 0, "flash": 0.0,
+			"aim": randf_range(0.35, 0.7), "react": randf_range(0.08, 0.18), "wait": 0.0,
 		})
 
+func score(lane: Dictionary) -> float:
+	return lane["points"]
+
+func status(lane: Dictionary) -> String:
+	return "%d pts" % lane["points"]
+
+func finish() -> void:
+	var best: int = lanes.map(func(l): return l["points"]).max()
+	end_note = "%d points!" % best
+	super.finish()
+
+func name_tag(lane: Dictionary) -> String:
+	var top: int = lanes.map(func(l): return l["points"]).max()
+	return ("👑 " if top > 0 and lane["points"] == top else "") + super.name_tag(lane)
+
+# Move `p` by `v` for `delta`, bouncing off a box of half-size `edge`.
+static func _bounce(p: Vector2, v: Vector2, edge: Vector2, delta: float) -> Array:
+	p += v * delta
+	if absf(p.x) > edge.x:
+		p.x = clampf(p.x, -edge.x, edge.x)
+		v.x = -signf(p.x) * absf(v.x)
+	if absf(p.y) > edge.y:
+		p.y = clampf(p.y, -edge.y, edge.y)
+		v.y = -signf(p.y) * absf(v.y)
+	return [p, v]
+
 func _tick(delta: float) -> void:
+	var half := Vector2(_patch.x / _patch.y * 0.5, 0.5)
+	var hurry := 1.0 + t * 0.008
 	for lane in lanes:
-		lane["flash"] = maxf(0.0, lane["flash"] - delta * 3.0)
-		lane["pop_t"] = maxf(0.0, lane["pop_t"] - delta)
-		if lane["shots"].size() >= SHOTS:
-			continue
 		lane["cool"] = maxf(0.0, lane["cool"] - delta)
+		lane["flash"] = maxf(0.0, lane["flash"] - delta * 3.5)
 		lane["wobble"] += delta * 3.0
-		# drift with a little curve; bounce off the panel walls
-		var v: Vector2 = lane["v"].rotated(sin(lane["wobble"] * 0.7) * delta * 1.2)
-		var g: Vector2 = lane["g"] + v * delta
-		if g.x < 0.1 or g.x > 0.9:
-			g.x = clampf(g.x, 0.1, 0.9)
-			v.x *= -1.0
-		if g.y < 0.22 or g.y > 0.82:
-			g.y = clampf(g.y, 0.22, 0.82)
-			v.y *= -1.0
-		lane["v"] = v
-		lane["g"] = g
-		lane["trail"].push_front(g)
-		if lane["trail"].size() > 6:
-			lane["trail"].pop_back()
+		# the ghost drifts with a little curve, the frame glides in straight lines
+		var gv: Vector2 = lane["v"].rotated(sin(lane["wobble"] * 0.7) * delta * 1.6)
+		var gm := _bounce(lane["g"], gv, half - Vector2(GHOST_R, GHOST_R), delta * hurry)
+		lane["g"] = gm[0]
+		lane["v"] = gm[1]
+		var cm := _bounce(lane["c"], lane["cv"], half - Vector2(lane["frame"], lane["frame"]), delta)
+		lane["c"] = cm[0]
+		lane["cv"] = cm[1]
 		if not lane["human"]:
 			_cpu(lane, delta)
-	if t > TIME_LIMIT:
-		for lane in lanes:
-			while lane["shots"].size() < SHOTS:
-				lane["shots"].append(0)
-	if lanes.all(func(l): return l["shots"].size() >= SHOTS):
-		result_value = float(_score(_lane_by_idx(ranks()[0])))
-		finish()
+	result_value = lanes.map(func(l): return float(l["points"])).max()
 
-# Distance from the frame centre in frame half-sizes (0 = dead centre).
+# Ghost to frame middle in half-frames (0 = dead centre, 1 = the frame's edge).
 func _offset(lane: Dictionary) -> float:
-	return (lane["g"] - Vector2(0.5, 0.52)).length() / lane["frame"]
+	var d: Vector2 = lane["g"] - lane["c"]
+	return maxf(absf(d.x), absf(d.y)) / lane["frame"]
 
 func _cpu(lane: Dictionary, delta: float) -> void:
 	if lane["cool"] > 0.0:
@@ -73,155 +94,83 @@ func _cpu(lane: Dictionary, delta: float) -> void:
 		lane["wait"] -= delta
 		if lane["wait"] <= 0.0:
 			_snap(lane)
-	elif _offset(lane) < lane["aim"] + randf_range(0.0, 0.3):
-		lane["wait"] = lane["react"]
+	elif _offset(lane) < lane["aim"] or (_offset(lane) < 0.9 and randf() < delta * 1.5):
+		lane["wait"] = lane["react"] * randf_range(0.6, 1.5)
 
-func _on_action(lane: Dictionary, action: String) -> void:
-	if action == "action" and lane["cool"] <= 0.0 and lane["shots"].size() < SHOTS:
+func _on_action(lane: Dictionary, _action: String) -> void:
+	if lane["cool"] <= 0.0:
 		_snap(lane)
 
 func _snap(lane: Dictionary) -> void:
 	var off := _offset(lane)
 	var pts := 0
-	if off < 0.3:
+	if off < PERFECT:
 		pts = 3
 	elif off < 1.0:
 		pts = 2
 	elif off < 1.0 + GHOST_R / lane["frame"]:
 		pts = 1
-	lane["shots"].append(pts)
-	lane["pop"] = ["MISS", "BLURRY", "NICE!", "PERFECT!"][pts]
-	lane["pop_t"] = 0.9
+	lane["points"] += pts
+	lane["shots"] += 1
 	lane["flash"] = 1.0
-	lane["cool"] = COOLDOWN
+	lane["cool"] = lane["recharge"] * (1.0 if pts > 0 else MISS_WAIT)
+	lane["cool_max"] = lane["cool"]
 	lane["wait"] = 0.0
-	# jumpier after every photo: faster and a sharp turn
-	lane["v"] = lane["v"].rotated(randf_range(-1.6, 1.6)) * randf_range(1.1, 1.2)
-	Sfx.play("shutter")
-	if pts == 3:
-		Sfx.play("collect")
-	if lane["shots"].size() >= SHOTS:
-		lane["done_t"] = t
+	stage.pop(lane["gh3"], SHOTS[pts] if pts == 0 else "%s +%d" % [SHOTS[pts], pts], SHOT_COLORS[pts], 2.4, 1.0, 26 if pts == 3 else 22)
+	if pts > 0:      # caught: it darts off somewhere new
+		lane["v"] = lane["v"].rotated(randf_range(-2.4, 2.4))
+	Sfx.play("collect" if pts == 3 else "shutter")
 
-func _score(lane: Dictionary) -> int:
-	var n := 0
-	for s in lane["shots"]:
-		n += int(s)
-	return n
-
-func ranks() -> Array:
-	var sorted := lanes.duplicate()
-	sorted.sort_custom(func(a, b):
-		var sa := _score(a)
-		var sb := _score(b)
-		return sa > sb if sa != sb else float(a["done_t"]) < float(b["done_t"]))
-	return sorted.map(func(l): return l["idx"])
-
-func result_text() -> String:
-	var best := _lane_by_idx(ranks()[0])
-	return "📸 %s wins with %d points!" % [best["name"], _score(best)]
-
-func _draw_game() -> void:
-	for i in lanes.size():
+# ── 3D ────────────────────────────────────────────────────────────────────────
+# A patch of ground each, like little courts, with the camera frame on it.
+func _build_3d(s) -> void:
+	s.ground(place, 0.55)
+	var n := lanes.size()
+	var cols := n if n <= 3 else ceili(n / 2.0)
+	var rows := 1 if n <= 3 else 2
+	for i in n:
 		var lane: Dictionary = lanes[i]
-		var r := lane_rect(i)
-		var short := minf(r.size.x, r.size.y)
-		var at := func(n: Vector2) -> Vector2:
-			return r.position + Vector2(n.x * r.size.x, n.y * r.size.y)
-		lane_card(lane, r, Color("0e1a2a"), Color("1f3a3f"))
-		for k in 7:   # haunted forest trunks
-			var tx := r.position.x + fposmod(k * 97.0 + 30.0, r.size.x - 30) + 10
-			draw_rect(Rect2(tx, r.position.y + 40, 8, r.size.y - 46), Color(0.03, 0.07, 0.09, 0.6))
-		for k in 4:   # drifting fog
-			var fx := r.position.x + fposmod(t * (16 + k * 8) + k * 160, r.size.x + 200) - 100
-			draw_circle(Vector2(fx, r.position.y + r.size.y * (0.3 + k * 0.17)), 46, Color(0.75, 0.85, 0.95, 0.05))
-		# the camera frame (square, centred)
-		var c: Vector2 = at.call(Vector2(0.5, 0.52))
-		var half: float = lane["frame"] * short
-		var fr := Rect2(c - Vector2(half, half), Vector2(half, half) * 2.0)
-		var ghost_in: bool = lane["shots"].size() < SHOTS and _offset(lane) < 1.0
-		var fcol := Color("7dffcf") if ghost_in else Color(1, 1, 1, 0.75)
-		draw_rect(fr, Color(fcol, 0.05))
-		var l := half * 0.3
-		for corner in [fr.position, Vector2(fr.end.x, fr.position.y), Vector2(fr.position.x, fr.end.y), fr.end]:
-			var sx := 1.0 if corner.x == fr.position.x else -1.0
-			var sy := 1.0 if corner.y == fr.position.y else -1.0
-			draw_line(corner, corner + Vector2(l * sx, 0), fcol, 3.0)
-			draw_line(corner, corner + Vector2(0, l * sy), fcol, 3.0)
-		draw_circle(c, 3.0, Color(1, 0.35, 0.35, 0.9))
-		draw_arc(c, half * 0.3, 0, TAU, 28, Color(1, 0.35, 0.35, 0.45), 1.5)
-		# the ghost with its trail and aura
-		if lane["shots"].size() < SHOTS:
-			var gr := GHOST_R * short
-			for k in lane["trail"].size():
-				draw_circle(at.call(lane["trail"][k]), gr * (0.9 - k * 0.12), Color(0.7, 0.95, 1.0, 0.05))
-			var g: Vector2 = at.call(lane["g"]) + Vector2(0, sin(lane["wobble"] * 2.0) * 4.0)
-			var fade := 0.55 + 0.3 * sin(lane["wobble"] * 2.0)
-			glow(g, gr * 1.2, Color(0.6, 0.9, 1.0, fade), 6)
-			if lane["tex"]:
-				draw_texture_rect(lane["tex"], Rect2(g - Vector2(gr, gr) * 1.25, Vector2(gr, gr) * 2.5), false, Color(1, 1, 1, fade))
-		if lane["flash"] > 0.0:
-			rrect(r.grow(-3), Color(1, 1, 1, lane["flash"] * 0.65), 12)
-		# film strip along the bottom
-		var strip := Rect2(r.get_center().x - (SHOTS * 26 + 10) * 0.5, r.end.y - 34, SHOTS * 26 + 10, 26)
-		rrect(strip, Color(0.05, 0.04, 0.12, 0.78), 9)
-		for k in SHOTS:
-			var cell := Rect2(strip.position + Vector2(6 + k * 26, 4), Vector2(22, 18))
-			var shot: int = lane["shots"][k] if k < lane["shots"].size() else -1
-			rrect(cell, Color(1, 1, 1, 0.08), 4)
-			if shot >= 0:
-				var sc: Color = [Color("6b2a3a"), Color("8a8a5a"), Color("4fc98a"), UIKit.GOLD][shot]
-				rrect(cell.grow(-2), sc, 3)
-				if shot == 3:
-					text(cell.position + Vector2(0, 14), "★", 12, Color.WHITE, cell.size.x, 0)
-		if lane["pop_t"] > 0.0:
-			var a: float = lane["pop_t"] / 0.9
-			text(Vector2(r.position.x, fr.position.y - 10 - (1.0 - a) * 18), lane["pop"], 22,
-				Color(UIKit.GOLD if lane["pop"] == "PERFECT!" else Color.WHITE, a), r.size.x, 5)
-		nameplate(lane, r.position + Vector2(10, 6), "📷 %d pts · %d/%d" % [_score(lane), lane["shots"].size(), SHOTS])
-
-# ── 3D (3D maps) ──────────────────────────────────────────────────────────────
-# A haunted room per player (2×2); the ghost (g: 0..1 across the panel) flits
-# about, your camera frame sits in the middle, and a flash fires on a snap.
-const ROOM3 := Vector2(5.2, 3.8)
-
-func _build_3d(v) -> void:
-	v.sky(Color("1c1830"), 0.55)
-	var cols := 2 if lanes.size() <= 4 else 3
-	v.aim(Vector3(0, 5, 21 if cols == 2 else 27), Vector3(0, 2.6, 0), 0.66)
-	var ghosts := ["Wispy", "Haunty", "Lullaboo", "Wispy"]
-	for i in lanes.size():
-		var lane: Dictionary = lanes[i]
-		var o := Vector3((i % cols - (cols - 1) * 0.5) * 6.4, (1 - i / cols) * 4.8 - 1.2, -1.5)
+		var o := Vector3(s.lane_x(i % cols, cols, _patch.x + 1.4), 0, (i / cols - (rows - 1) * 0.5) * (_patch.y + 2.2) + 1.6)
 		lane["o3"] = o
-		v.box(Vector3(ROOM3.x + 0.4, ROOM3.y + 0.4, 0.2), Color("2a2240"), o + Vector3(0, ROOM3.y / 2, -0.6))
-		v.box(Vector3(ROOM3.x + 0.4, 0.15, 1.4), Color("3a2e52"), o + Vector3(0, 0, 0))
+		lane["area"] = Rect2(o.x - _patch.x * 0.5, o.z - _patch.y * 0.5, _patch.x, _patch.y)
+		s.patch(_patch, Color(Color(lane["color"]).darkened(0.62), 0.62), o)
+		s.frame(_patch, Color(lane["color"]).lightened(0.2), o, 0.2)
+		# the camera frame: four corners and the PERFECT spot, moving together
+		var cam := Node3D.new()
+		s.world.add_child(cam)
+		lane["cam3"] = cam
+		var f: float = lane["frame"] * _patch.y
+		s.glow(f * 2.2, Color("2c2a50"), Vector3(0, 0.05, 0), true, cam)
+		lane["bars3"] = []
 		for sx in [-1.0, 1.0]:
-			v.box(Vector3(0.15, ROOM3.y + 0.4, 1.4), lane["color"].darkened(0.3), o + Vector3(sx * (ROOM3.x / 2 + 0.2), ROOM3.y / 2, 0))
-		lane["gh3"] = v.spirit(SpiritsData.sprite_tex(ghosts[i % 4], "front"), Color(0, 0, 0, 0), o, 0.032, true)
-		# the camera frame (white) and its PERFECT spot (gold), from thin bars
-		var f: float = lane["frame"]
-		var fw := f * 2.0 * ROOM3.x
-		var fh := f * 2.0 * ROOM3.y
-		var c := o + Vector3(0, (1.0 - 0.52) * ROOM3.y, 0.3)
-		for bar in [[Vector3(fw, 0.06, 0.02), Vector3(0, fh / 2, 0)], [Vector3(fw, 0.06, 0.02), Vector3(0, -fh / 2, 0)],
-				[Vector3(0.06, fh, 0.02), Vector3(fw / 2, 0, 0)], [Vector3(0.06, fh, 0.02), Vector3(-fw / 2, 0, 0)]]:
-			v.box(bar[0], Color.WHITE, c + bar[1], true)
-		v.box(Vector3(fw * 0.3, fh * 0.3, 0.01), Color(1, 0.85, 0.3, 0.25), c, true)
-		lane["fl3"] = v.lamp(Color.WHITE, o + Vector3(0, 2, 2.5), 0.0, 8)
-		lane["popped3"] = 0
-		var me: Node3D = v.spirit(lane["tex"], lane["color"], o + Vector3(-ROOM3.x / 2 + 0.6, 0.1, 0.6), 0.022)
-		var l := lane
-		v.tag(o + Vector3(0, ROOM3.y + 0.3, 0), func(): return "%s %s  📸 %d/%d  ★ %d" % [l["name"], key_hint(l), l["shots"].size(), SHOTS, _score(l)],
-			lane["color"].lightened(0.25), 0.0, 14)
+			for sz in [-1.0, 1.0]:
+				lane["bars3"].append(s.patch(Vector2(f * 0.6, 0.28), Color.WHITE, Vector3(sx * f * 0.7, 0, sz * f), 4, cam))
+				lane["bars3"].append(s.patch(Vector2(0.28, f * 0.6), Color.WHITE, Vector3(sx * f, 0, sz * f * 0.7), 4, cam))
+		s.patch(Vector2(f, f) * 2.0 * PERFECT, Color(1.0, 0.82, 0.25, 0.4), Vector3.ZERO, 2, cam)
+		var gh: Node3D = s.spirit(["Wispy", "Haunty", "Lullaboo"][i % 3], Color.WHITE, o, _patch.y / 17.0, false)
+		s.center(gh)
+		lane["gh3"] = gh
+		lane["flash3"] = s.patch(_patch, Color(1, 1, 1, 0.0), o, 5)
+		lane["flash3"].material_override.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		add_spirit(s, lane, o + Vector3(-_patch.x * 0.5 + 1.7, 0, _patch.y * 0.5 - 1.1), 0.42, true, 2.9, 14)
 
-func _update_3d(v, _delta: float) -> void:
+func _update_3d(s, _delta: float) -> void:
 	for lane in lanes:
-		var o: Vector3 = lane["o3"]
 		var g: Vector2 = lane["g"]
-		lane["gh3"].position = o + Vector3((g.x - 0.5) * ROOM3.x, (1.0 - g.y) * ROOM3.y - 0.5, 0.1)
-		lane["fl3"].light_energy = lane["flash"] * 5.0
-		if lane["shots"].size() > lane["popped3"]:
-			lane["popped3"] = lane["shots"].size()
-			var pts: int = lane["shots"][-1]
-			v.pop(lane["gh3"], ["MISS", "BLURRY +1", "NICE +2", "PERFECT +3"][pts], [Color("ff6a6a"), Color("c8c8e0"), Color("7be0a0"), Color("ffd24d")][pts], 1.6)
+		var c: Vector2 = lane["c"]
+		lane["gh3"].position = s.toward(lane["o3"] + Vector3(g.x, 0, g.y) * _patch.y)
+		s.squash(lane["gh3"], Vector2.ONE * (1.0 + sin(lane["wobble"] * 2.0) * 0.06))
+		s.sprite_of(lane["gh3"]).flip_h = lane["v"].x > 0.0
+		lane["cam3"].position = lane["o3"] + Vector3(c.x, 0, c.y) * _patch.y
+		var ready: bool = lane["cool"] <= 0.0
+		var col := Color("6dffb8") if _offset(lane) < 1.0 else Color.WHITE
+		for b in lane["bars3"]:
+			b.material_override.albedo_color = col if ready else Color(0.55, 0.55, 0.62)
+		lane["flash3"].material_override.albedo_color.a = lane["flash"] * 0.75
+
+# The recharge bar under each camera frame.
+func _draw_hud(c: Control) -> void:
+	for lane in lanes:
+		var p: Vector2 = stage.screen(lane["cam3"].position + Vector3(0, 0, lane["frame"] * _patch.y + 0.6))
+		var f: float = 1.0 - lane["cool"] / maxf(0.01, lane.get("cool_max", 1.0))
+		stage.meter(c, p, 64, 8, f, Color("6dffb8") if f >= 1.0 else Color("ffd24d"))

@@ -31,32 +31,79 @@ var _result: Label
 var _roll_btn: Button
 var _fight_btn: Button
 var _leave_btn: Button
+var _tags: HBoxContainer
+var _tries: HBoxContainer
+var _meter: ProgressBar
+var _pct: Label
 
 func _ready() -> void:
 	var col := _init_window(620, 0)
 	col.alignment = BoxContainer.ALIGNMENT_CENTER
-	_title = _title_label("", 24)
-	col.add_child(_title)
-	# the ghost beside its info, to keep the window short enough for the screen
-	var top := UIKit.hbox(14)
-	top.alignment = BoxContainer.ALIGNMENT_CENTER
+	var head := UIKit.hbox(10)
+	head.alignment = BoxContainer.ALIGNMENT_CENTER
+	col.add_child(head)
+	head.add_child(_icon("ghost", 28, UIKit.GOLD))
+	_title = _title_label("", 26)
+	head.add_child(_title)
+	# the ghost on a glowing platform, its facts and odds beside it
+	var top := UIKit.hbox(18)
 	col.add_child(top)
-	_sprite = UIKit.sprite(null, Vector2(96, 96))
-	_sprite.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	top.add_child(_sprite)
-	var facts := UIKit.vbox(4)
+	var stage := Control.new()
+	stage.custom_minimum_size = Vector2(180, 150)
+	stage.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	top.add_child(stage)
+	var plat := Panel.new()
+	var psb := UIKit.box(Color("2a1f55"), 60, 2, Color(0.6, 0.48, 1.0, 0.55))
+	psb.shadow_color = Color(0.54, 0.42, 1.0, 0.45)
+	psb.shadow_size = 14
+	plat.add_theme_stylebox_override("panel", psb)
+	plat.position = Vector2(18, 104)
+	plat.size = Vector2(144, 26)
+	stage.add_child(plat)
+	_sprite = UIKit.sprite(null, Vector2(116, 116))
+	_sprite.position = Vector2(32, 16)
+	_sprite.size = Vector2(116, 116)
+	stage.add_child(_sprite)
+	var facts := UIKit.vbox(6)
+	facts.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	facts.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	top.add_child(facts)
-	_info = UIKit.label("", 15)
-	facts.add_child(_info)
-	_target_lbl = UIKit.label("", 20, UIKit.GOLD)
-	facts.add_child(_target_lbl)
+	_tags = UIKit.hbox(6)
+	facts.add_child(_tags)
+	var trow := UIKit.hbox(8)
+	facts.add_child(trow)
+	_target_lbl = UIKit.label("", 18)
+	_target_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	trow.add_child(_target_lbl)
+	var tl := UIKit.label("Tries", 13, Color(0.78, 0.75, 0.92))
+	tl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	trow.add_child(tl)
+	_tries = UIKit.hbox(2)
+	trow.add_child(_tries)
+	var mrow := UIKit.hbox(10)
+	facts.add_child(mrow)
+	_meter = ProgressBar.new()
+	_meter.show_percentage = false
+	_meter.custom_minimum_size = Vector2(0, 14)
+	_meter.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_meter.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_meter.add_theme_stylebox_override("background", UIKit.box(Color("0d0a18"), 7, 1, Color(1, 1, 1, 0.2)))
+	_meter.add_theme_stylebox_override("fill", UIKit.box(Color("ffb02e"), 7))
+	mrow.add_child(_meter)
+	_pct = UIKit.label("", 22, UIKit.GOLD)
+	_pct.custom_minimum_size.x = 64
+	_pct.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	mrow.add_child(_pct)
+	_odds = UIKit.label("", 13, Color(0.78, 0.75, 0.92))
+	facts.add_child(_odds)
+	var lrow := UIKit.hbox(8)
+	facts.add_child(lrow)
+	var al := UIKit.label("Add\nlanterns:", 13, Color(0.78, 0.75, 0.92))
+	al.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	lrow.add_child(al)
 	_cards_row = UIKit.hbox(6)
-	_cards_row.alignment = BoxContainer.ALIGNMENT_CENTER
 	_cards_row.custom_minimum_size.y = CARD.y + 8
-	col.add_child(_cards_row)
-	_odds = UIKit.wrap_label("", 16, 580)
-	col.add_child(_odds)
+	lrow.add_child(_cards_row)
 	# the dice and the result line only take room once there's something to show
 	# (they used to leave a big empty gap above the buttons)
 	_roll_row = UIKit.hbox(16)
@@ -73,12 +120,19 @@ func _ready() -> void:
 	var actions := UIKit.hbox(10)
 	actions.alignment = BoxContainer.ALIGNMENT_CENTER
 	col.add_child(actions)
-	_roll_btn = _button("🎲 Roll!", _roll, 48, "gold")
-	_roll_btn.custom_minimum_size.x = 220
+	_roll_btn = _button("Roll!", _roll, 50, "gold")
+	_roll_btn.custom_minimum_size.x = 240
+	_with_icon(_roll_btn, "dice-six-faces-four")
+	for st in ["icon_normal_color", "icon_hover_color", "icon_pressed_color", "icon_focus_color"]:
+		_roll_btn.add_theme_color_override(st, Color(0.18, 0.1, 0.02))
 	actions.add_child(_roll_btn)
-	_fight_btn = _button("⚔ Fight 1v1", _fight, 48, "primary")
+	_fight_btn = _button("Fight 1v1", _fight, 50, "primary")
+	_fight_btn.custom_minimum_size.x = 190
+	_with_icon(_fight_btn, "sword-clash")
 	actions.add_child(_fight_btn)
-	_leave_btn = _button("Leave", func(): _finish("left"), 48)
+	_leave_btn = _button("Leave", func(): _finish("left"), 50)
+	_leave_btn.custom_minimum_size.x = 130
+	_with_icon(_leave_btn, "run")
 	actions.add_child(_leave_btn)
 	EventBus.catch_succeeded.connect(_on_succeeded)
 	EventBus.catch_failed.connect(_on_failed)
@@ -105,8 +159,13 @@ func present(idx: int, spirit: Dictionary, already_fought: bool = false) -> void
 	_sprite.scale = Vector2.ONE
 	_sprite.rotation = 0.0
 	_title.text = "A wild %s appeared!" % spirit.get("name", "?")
-	_info.text = "%s  ·  Stage %d%s" % [SpiritsData.type_text(spirit), spirit.get("stage", 1),
-		"  ·  🍬 lured (+%d to the roll)" % Balance.CATCH_LURE_BONUS if spirit.get("_lured", false) else ""]
+	UIKit.clear(_tags)
+	for t in [String(spirit.get("type", "")), String(spirit.get("type2", ""))]:
+		if t != "":
+			_tags.add_child(_tag(t.to_upper(), SpiritsData.type_color(t)))
+	_tags.add_child(_tag("Stage %d" % int(spirit.get("stage", 1)), Color(0, 0, 0, 0.35)))
+	if spirit.get("_lured", false):
+		_tags.add_child(_tag("Lured +%d" % Balance.CATCH_LURE_BONUS, Color("b05a9a")))
 	_refresh()
 	if _cpu:
 		_cpu_run()
@@ -114,9 +173,12 @@ func present(idx: int, spirit: Dictionary, already_fought: bool = false) -> void
 func _refresh() -> void:
 	var tries := Balance.CATCH_THROWS - int(_spirit.get("catch_fails", 0))
 	var need_dice := CatchSystem.min_dice(_spirit)
-	_target_lbl.text = "🎯 Roll %d+ to catch it%s  ·  tries left: %d" % [
+	_target_lbl.text = "Roll %d+ to catch it%s" % [
 		CatchSystem.target_for(_spirit) - CatchSystem.bonus_for(_spirit),
-		"  (needs %d+ dice)" % need_dice if need_dice > 1 else "", tries]
+		"  (needs %d+ dice)" % need_dice if need_dice > 1 else ""]
+	UIKit.clear(_tries)
+	for k in Balance.CATCH_THROWS:
+		_tries.add_child(_icon("lantern-flame", 20, UIKit.GOLD if k < tries else Color(1, 1, 1, 0.2)))
 	UIKit.clear(_cards_row)
 	var lanterns: Array = _player().inventory.lanterns()
 	var claimed := _picked.duplicate()
@@ -129,12 +191,20 @@ func _refresh() -> void:
 		cv.pressed.connect(_toggle.bind(key, cv))
 		_cards_row.add_child(cv)
 	if lanterns.is_empty():
-		_cards_row.add_child(UIKit.label("— no Lanterns: you roll just the free die —", 13))
-	var dice := CatchSystem.dice_for(_picked)
-	_odds.text = "✨ Soul Lantern — a sure catch!" if CatchSystem.is_sure(_picked) else \
-		"Tap Lanterns for more dice  ·  Roll %d %s  →  %d%% chance" % [dice, "die" if dice == 1 else "dice",
-			CatchSystem.chance(_spirit, _picked)]
-	_roll_btn.text = ("✨ Catch!" if CatchSystem.is_sure(_picked) else "🎲 Roll %d!" % dice)
+		_cards_row.add_child(UIKit.label("none: you roll just the free dice", 13))
+	var dice := CatchSystem.dice_for(_picked, _spirit)
+	var free := 2 if _spirit.get("_beaten", false) else 1
+	var sure := CatchSystem.is_sure(_picked)
+	var pct := 100 if sure else CatchSystem.chance(_spirit, _picked)
+	_meter.value = pct
+	_pct.text = "%d%%" % pct
+	if sure:
+		_odds.text = "Soul Lantern: a sure catch!"
+	else:
+		_odds.text = "%d %s: %d free%s%s" % [dice, "die" if dice == 1 else "dice", free,
+			(" + %d from Lanterns" % (dice - free)) if dice > free else "",
+			"  (+1 for winning the fight)" if free > 1 else ""]
+	_roll_btn.text = ("Catch!" if sure else "Roll %d %s" % [dice, "die" if dice == 1 else "dice"])
 	_roll_btn.disabled = _cpu or _busy or _over
 	_fight_btn.disabled = _cpu or _busy or _over or _player().living_team().is_empty()
 	_leave_btn.disabled = _cpu or _busy or _over
@@ -169,7 +239,7 @@ func _roll() -> void:
 	if not CatchSystem.is_sure(used):
 		var dice: Array = []
 		var faces: Array = []
-		for d in CatchSystem.dice_for(used):
+		for d in CatchSystem.dice_for(used, _spirit):
 			var die := DiceView.new(54)
 			_dice_row.add_child(die)
 			dice.append(die)
@@ -282,3 +352,23 @@ func _unhandled_key_input(ev: InputEvent) -> void:
 	if n >= 0 and n < _cards_row.get_child_count() and _cards_row.get_child(n) is CardView:
 		get_viewport().set_input_as_handled()
 		(_cards_row.get_child(n) as CardView).pressed.emit()
+
+func _icon(name: String, px: int, tint: Color) -> TextureRect:
+	var r := TextureRect.new()
+	r.texture = CardsData.gi(name)
+	r.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	r.custom_minimum_size = Vector2(px, px)
+	r.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	r.modulate = tint
+	return r
+
+func _tag(text: String, col: Color) -> PanelContainer:
+	var p := PanelContainer.new()
+	p.add_theme_stylebox_override("panel", UIKit.box(col, 6, 1, Color(1, 1, 1, 0.3), Vector2(9, 1)))
+	p.add_child(UIKit.label(text, 13))
+	return p
+
+func _with_icon(b: Button, name: String) -> void:
+	b.icon = CardsData.gi(name)
+	b.expand_icon = true
+	b.add_theme_constant_override("icon_max_width", 22)

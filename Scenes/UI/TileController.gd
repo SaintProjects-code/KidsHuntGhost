@@ -312,8 +312,7 @@ func _run_gym(idx: int, city: String) -> void:
 		for mon in _last_team:
 			if p.team.has(mon):
 				await SpiritsProgressionSystem.award_stars(idx, mon, Balance.WARDEN_LOSS_STARS)
-		EventBus.log_entry.emit(idx, "%s's spirits learned from the loss: +%s★ each." % [p.player_name,
-			str(Balance.WARDEN_LOSS_STARS)], "#c8b6ff")
+		EventBus.log_entry.emit(idx, "%s's spirits learned from the loss: +1 bonus EXP each." % p.player_name, "#c8b6ff")
 
 # CPU town visit: restock, challenge the gym when ready, head for the trail
 # once it has the badges and a full team.
@@ -416,8 +415,8 @@ func _pvp_battle(a: int, b: int, real: bool) -> void:
 		var key := await CardSystem.steal(li, wi)
 		if key != "":
 			stolen.append(CardsData.card_name(key))
-	EventBus.log_entry.emit(wi, "⚔ %s wins the PvP battle! +%d pts, +%d gold, lead +%s★%s" % [_name(wi),
-		Balance.PTS_PVP_WIN, gold, str(Balance.PVP_WIN_STARS),
+	EventBus.log_entry.emit(wi, "⚔ %s wins the PvP battle! +%d pts, +%d gold, lead +2 EXP%s" % [_name(wi),
+		Balance.PTS_PVP_WIN, gold,
 		"" if stolen.is_empty() else ", takes: " + ", ".join(stolen)], "#ffd24d")
 
 # [pick_a, pick_b] ({team, cards} each) — two humans pick together on one

@@ -1,10 +1,13 @@
 class_name BattleArena
 extends Control
-## The battle's 3D stage (replaces the old spirit cards). A pitch floats over
-## the board (transparent background); each side's active spirit roams its half
-## and leaps in to attack, backups wait off the pitch beside their trainer, and
-## the trainers are the walking board tokens. HP / charge bars, names, status,
-## buff tags and damage numbers are drawn flat on top.
+## The battle's full-screen 3D stage (replaces the old spirit cards), seen from
+## high above: a court laid out in the place the players are standing in
+## (woods, village or city — see BattleGround). Each side's
+## active spirit roams its half and leaps in to attack, backups wait beside
+## their trainer, and the trainers (the board tokens) stand at the ends with
+## their tactic cards behind them. A played card pops up as a speech bubble
+## (speech()). Name plates, HP / charge bars, status, buff tags and damage
+## numbers are drawn flat on top; charged moves leave scorch marks.
 ##
 ## It never decides anything: BattleView calls attack() / hurt() / ability() /
 ## special() / float_text(), and every frame it reads the live battle state
@@ -13,13 +16,17 @@ extends Control
 const FIELD := Rect2(80, 40, 520, 290)   # pitch in "pixel" space; 20 px = 1 unit
 const HOME := [Vector2(220, 185), Vector2(460, 185)]
 const TRAINER_X := [30.0, 650.0]
+const RING_Z := 122.0                    # the backups stand this far (px) above / below the trainer
+const GroundScript := preload("res://Scenes/UI/Battle/BattleGround.gd")
+const SCORCH := preload("res://Assets/Battle/scorch.png")
+const MAX_SCORCH := 36
+const SIDE_COLOR := [Color("e5323c"), Color("f2b632")]
+const INK := Color("12121c")
 const SPIRIT_PIX := 0.08                 # Sprite3D pixel size: a 60 px frame ≈ 4.8 units
 const BENCH_SCALE := 0.55
 const TOKEN_SHEET := "res://Assets/Player/Male_Spritesheet.png"
 const TOKEN_FRAME := Vector2i(16, 32)
 const NPC_COLOR := Color(0.78, 0.78, 0.82)
-const TOKEN_NUDGE := 0.0    # px toward the camera, if the token ever needs to sit further forward
-const TOKEN_EMPTY_ROWS := 13   # blank rows under the feet in each token frame
 
 const MoveFXScript := preload("res://Scenes/UI/Battle/MoveFX.gd")
 # How each charged move looks. Ranged: beam (the big glowing beam), bolt
@@ -60,8 +67,21 @@ var _pops: Array = []
 var _fx: Array = []
 var _t := 0.0
 var _shake := 0.0
+var _ground: Node3D
+var _ground_place := ""
+var _icons: Control                   # player portraits + team icons (crisp pixels)
+var _scorches: Array = []
+var _bubbles: Array = [null, null]    # the speech bubble up on each side
+var _font: FontVariation              # bold slanted lettering for the HUD
+var end_lines: Array = []             # shown under the result once the battle is over
+static var _outline_cache := {}       # name -> [outlined texture, feet offset in px]
+static var _icon_cache := {}          # name -> cropped icon (and its grey twin)
 
 func _init() -> void:
+	_font = FontVariation.new()
+	_font.base_font = ThemeDB.fallback_font
+	_font.variation_embolden = 0.7
+	_font.variation_transform = Transform2D(Vector2(1, 0.18), Vector2(0, 1), Vector2.ZERO)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	custom_minimum_size = Vector2(1040, 470)
 	var box := SubViewportContainer.new()
@@ -78,6 +98,12 @@ func _init() -> void:
 	_vp.add_child(_world)
 	_mfx = MoveFXScript.new(_world)
 	_build_world()
+	_icons = Control.new()
+	_icons.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_icons.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_icons.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	_icons.draw.connect(_draw_icons)
+	add_child(_icons)
 	_overlay = Control.new()
 	_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -109,46 +135,56 @@ func _build_world() -> void:
 	sun.rotation_degrees = Vector3(-55, -35, 0)
 	_world.add_child(sun)
 	_cam = Camera3D.new()
-	_cam.fov = 38
+	# high and far with a narrow lens: nearly top-down
 	# (built before the arena is in the tree, so aim it with a transform —
 	# look_at() only works inside the tree and would leave it facing nowhere)
-	_cam.transform = Transform3D(Basis(), Vector3(0, 20, 20.5)).looking_at(Vector3(0, 0, 0.6), Vector3.UP)
+	_cam.transform = Transform3D(Basis(), Vector3(0, 47.5, 29.2)).looking_at(Vector3(0, 0, -0.5), Vector3.UP)
 	_world.add_child(_cam)
-	# the pitch: stripes, outline, centre line + circle, on a slab
-	var img := Image.create(1040, 580, false, Image.FORMAT_RGB8)
-	for i in 16:
-		img.fill_rect(Rect2i(i * 65, 0, 65, 580), Color("7cc46a") if i % 2 else Color("8fd17a"))
-	var white := Color(1, 1, 1)
-	for r in [Rect2i(0, 0, 1040, 8), Rect2i(0, 572, 1040, 8), Rect2i(0, 0, 8, 580), Rect2i(1032, 0, 8, 580), Rect2i(516, 0, 8, 580)]:
-		img.fill_rect(r, white)
-	for a in 720:
-		var ang := a / 720.0 * TAU
-		for th in range(-4, 4):
-			img.set_pixel(int(520 + cos(ang) * (95 + th)), int(290 + sin(ang) * (95 + th)), white)
-	var slab := MeshInstance3D.new()
-	var sm := BoxMesh.new()
-	sm.size = Vector3(36, 0.5, 20)
-	slab.mesh = sm
-	slab.material_override = _mat(Color("4f8a48"))
-	slab.position = Vector3(0, -0.26, 0)
-	_world.add_child(slab)
-	var pitch := MeshInstance3D.new()
-	var pm := PlaneMesh.new()
-	pm.size = Vector2(26, 14.5)
-	pitch.mesh = pm
-	var pmat := StandardMaterial3D.new()
-	pmat.albedo_texture = ImageTexture.create_from_image(img)
-	pitch.material_override = pmat
-	pitch.position = Vector3(0, 0.01, 0)
-	_world.add_child(pitch)
-	for k in 2:
-		var pad := MeshInstance3D.new()
-		var bm := BoxMesh.new()
-		bm.size = Vector3(3, 0.2, 5.5)
-		pad.mesh = bm
-		pad.material_override = _mat(Color("e8e2d0"))
-		pad.position = _w(TRAINER_X[k], 185, 0.1)
-		_world.add_child(pad)
+	_aim_lens()
+	_cam.near = 1.0
+	set_place("grass")
+
+# Where the fight happens: "grass", "village" or "city", plus ":name" to vary it
+# (the same town always looks the same).
+func set_place(place: String) -> void:
+	if place == _ground_place:
+		return
+	_ground_place = place
+	if _ground:
+		_ground.queue_free()
+	_ground = GroundScript.new().build_ground(place)
+	_world.add_child(_ground)
+
+# Keep both trainers (and their cards) in view whatever the window's shape.
+func _aim_lens() -> void:
+	var narrow := size.y > 0.0 and size.x / size.y < 1.77
+	_cam.keep_aspect = Camera3D.KEEP_WIDTH if narrow else Camera3D.KEEP_HEIGHT
+	_cam.fov = 43.0 if narrow else 25.0
+
+# A sprite with an outline `w` pixels wide (spirits: thin, in their team's colour), and how far to lift it so its feet (not
+# the picture's empty bottom rows) touch the ground.
+static func _outlined(tex: Texture2D, w: int, key: String, ink_color := INK) -> Array:
+	if tex == null:
+		return [null, 0.0]
+	if _outline_cache.has(key):
+		return _outline_cache[key]
+	var img := tex.get_image()
+	if img.is_compressed():
+		img.decompress()
+	img.convert(Image.FORMAT_RGBA8)
+	var r := Rect2i(Vector2i.ZERO, img.get_size())
+	var ink := Image.create(r.size.x, r.size.y, false, Image.FORMAT_RGBA8)
+	ink.fill(ink_color)
+	var out := Image.create(r.size.x + w * 2, r.size.y + w * 2, false, Image.FORMAT_RGBA8)
+	for dx in range(-w, w + 1):
+		for dy in range(-w, w + 1):
+			if absi(dx) + absi(dy) <= w + 1:
+				out.blit_rect_mask(ink, img, r, Vector2i(w + dx, w + dy))
+	out.blend_rect(img, r, Vector2i(w, w))
+	var lift := float(out.get_used_rect().end.y) - out.get_height() * 0.5
+	var res := [ImageTexture.create_from_image(out), lift]
+	_outline_cache[key] = res
+	return res
 
 # The board's own UI (Roll / End Turn, hand, player cards, top buttons) hides
 # while a 3D battle or its team pick is up; the 3D map stays dark behind.
@@ -174,6 +210,14 @@ func begin(trainer_colors: Array, names: Array) -> void:
 	_fx.clear()
 	_pops.clear()
 	_mfx.clear()
+	for s in _scorches:
+		s.queue_free()
+	_scorches.clear()
+	_card_tags.clear()
+	end_lines.clear()
+	for k in 2:
+		if is_instance_valid(_bubbles[k]):
+			_bubbles[k].queue_free()
 	_trainer_names = names
 	for k in 2:
 		if _trainers[k]:
@@ -187,6 +231,7 @@ func _make_token(color: Color, side: int) -> AnimatedSprite3D:
 	var sheet: Texture2D = load(TOKEN_SHEET)
 	var sf := SpriteFrames.new()
 	sf.remove_animation("default")
+	var lift := 0.0
 	for anim in [["side", 2], ["down", 0]]:
 		sf.add_animation(anim[0])
 		sf.set_animation_loop(anim[0], true)
@@ -195,7 +240,9 @@ func _make_token(color: Color, side: int) -> AnimatedSprite3D:
 			var tex := AtlasTexture.new()
 			tex.atlas = sheet
 			tex.region = Rect2(col * TOKEN_FRAME.x, anim[1] * TOKEN_FRAME.y, TOKEN_FRAME.x, TOKEN_FRAME.y)
-			sf.add_frame(anim[0], tex)
+			var o := _outlined(tex, 1, "token %s %d" % [anim[0], col])
+			lift = o[1]
+			sf.add_frame(anim[0], o[0])
 	var s := AnimatedSprite3D.new()
 	s.sprite_frames = sf
 	s.animation = "side"
@@ -205,15 +252,21 @@ func _make_token(color: Color, side: int) -> AnimatedSprite3D:
 	s.alpha_cut = SpriteBase3D.ALPHA_CUT_DISCARD
 	s.shaded = false
 	s.pixel_size = 0.17
-	# the character fills only the top 19 rows of each 32-row frame: put
-	# its feet (not the frame's empty bottom) on the tile
-	s.offset.y = TOKEN_FRAME.y * 0.5 - TOKEN_EMPTY_ROWS
+	s.offset.y = lift
 	s.modulate = color.lightened(0.35)   # the sheet is dark; tint it lighter
-	# centred on its white tile (the token sheet leaves empty rows under the
-	# feet, so the sprite stands a little toward the camera to look centred)
-	s.position = _w(TRAINER_X[side], 185 + TOKEN_NUDGE, 0.2)
+	s.position = _w(TRAINER_X[side], 197, 0.1)
+	var shadow := MeshInstance3D.new()
+	var cm := CylinderMesh.new()
+	cm.top_radius = 0.95
+	cm.bottom_radius = 0.95
+	cm.height = 0.02
+	shadow.mesh = cm
+	shadow.material_override = _mat(Color(0.05, 0.06, 0.15, 0.35), true)
+	shadow.scale.z = 0.6
+	s.add_child(shadow)
 	_world.add_child(s)
 	return s
+
 
 func _side_list(k: int) -> Array:
 	return view._team if k == 0 else view._opp
@@ -246,15 +299,15 @@ func _make_fighter(mon: Dictionary, k: int) -> Dictionary:
 	var node := Node3D.new()
 	_world.add_child(node)
 	var spr := Sprite3D.new()
-	spr.texture = SpiritsData.sprite_tex(String(mon.get("name", "")), "front")
-	spr.billboard = BaseMaterial3D.BILLBOARD_FIXED_Y
+	var pic := _outlined(SpiritsData.sprite_tex(String(mon.get("name", "")), "front"), 1, "%s %d" % [mon.get("name", ""), k], SIDE_COLOR[k])
+	spr.texture = pic[0]
+	spr.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	spr.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
 	spr.alpha_cut = SpriteBase3D.ALPHA_CUT_DISCARD
 	spr.shaded = false
 	spr.pixel_size = SPIRIT_PIX
 	spr.flip_h = k == 0           # front sprites face left; yours face right
-	if spr.texture:
-		spr.offset.y = spr.texture.get_height() * 0.4
+	spr.offset.y = pic[1]
 	node.add_child(spr)
 	var shadow := MeshInstance3D.new()
 	var cm := CylinderMesh.new()
@@ -262,7 +315,7 @@ func _make_fighter(mon: Dictionary, k: int) -> Dictionary:
 	cm.bottom_radius = 1.1
 	cm.height = 0.02
 	shadow.mesh = cm
-	shadow.material_override = _mat(Color(0, 0, 0, 0.3), true)
+	shadow.material_override = _mat(Color(0.05, 0.06, 0.15, 0.35), true)
 	_world.add_child(shadow)
 	var ring := MeshInstance3D.new()
 	var tm := TorusMesh.new()
@@ -318,14 +371,11 @@ func _place(snap: bool) -> void:
 					f["st"] = "idle"
 					f["scale"] = BENCH_SCALE
 
-# Backups wait OFF the pitch beside their trainer, two per column (more
-# columns step outward for 4v4 / 6v6).
+# Backups wait above and below their trainer (more columns step
+# outward for 4v4 / 6v6).
 func _bench_pos(k: int, slot: int) -> Vector2:
-	var row := slot % 2
-	var col := slot / 2
-	if k == 0:   # yours: off the pitch, in front of your trainer
-		return Vector2(22.0 - col * 48.0, 288.0 + row * 50.0)
-	return Vector2(658.0 + col * 48.0, 288.0 + row * 50.0)   # theirs: in front of their trainer, mirrored
+	var out := float(slot / 2) * 58.0
+	return Vector2(22.0 - out if k == 0 else 658.0 + out, 185.0 + (-RING_Z if slot % 2 == 0 else RING_Z))
 
 # ── called by the battle (animations) ─────────────────────────────────────────
 
@@ -341,7 +391,13 @@ func _foe_on_field(k: int) -> Dictionary:
 	return {}
 
 func _chest(f: Dictionary) -> Vector3:
-	return _w(f["x"], f["y"], f["h"] + 2.0 * maxf(0.3, f["scale"]))
+	return _w(f["x"], f["y"], f["h"]) + _cam.basis.y * 2.0 * maxf(0.3, f["scale"])
+
+# Just above a spirit's head, on screen.
+func _head(f: Dictionary) -> Vector2:
+	var spr: Sprite3D = f["spr"]
+	var tall: float = 48.0 if spr.texture == null else float(spr.texture.get_height())
+	return _to_screen(_w(f["x"], f["y"], f["h"]) + _cam.basis.y * (minf(tall * SPIRIT_PIX, 4.6) * f["scale"]))
 
 func _feet(f: Dictionary) -> Vector3:
 	return _w(f["x"], f["y"], 0.1)
@@ -438,6 +494,11 @@ func _impact(a: Dictionary, d: Dictionary, mv: Dictionary) -> void:
 	var key := String(mv["key"])
 	var big: bool = key in ["inferno", "haymaker", "heat_wave"]
 	_shake = maxf(_shake, 0.6 if big else 0.4)
+	if style not in ["cloud", "rings", "spiral"]:
+		_scorch(d["x"], d["y"], 5.2 if big else 3.8)
+		if style in ["beam", "wave", "bolt"]:   # burnt all the way across
+			for i in range(1, 6):
+				_scorch(lerpf(a["x"], d["x"], i / 6.0) + randf_range(-8, 8), lerpf(a["y"], d["y"], i / 6.0) + randf_range(-8, 8), randf_range(1.6, 2.8))
 	match style:
 		"cloud", "rings":
 			_mfx.smoke(at, 4, col.lerp(Color.WHITE, 0.4))
@@ -455,6 +516,24 @@ func _impact(a: Dictionary, d: Dictionary, mv: Dictionary) -> void:
 		_mfx.shockwave(_feet(d), Color("ffd0a0"), 7.0, 0.6)
 	if key != "combo_strike":
 		a["fx"] = {}   # one big impact per move (Combo Strike's 2nd hit is plain)
+
+# A burnt patch on the court. It stays for the battle (the oldest go first).
+func _scorch(x: float, y: float, width: float) -> void:
+	var m := MeshInstance3D.new()
+	var pm := PlaneMesh.new()
+	pm.size = Vector2(width, width)
+	m.mesh = pm
+	var mat := _mat(Color(1, 1, 1, 0.75), true)
+	mat.albedo_texture = SCORCH
+	mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
+	mat.render_priority = -1   # under shadows and effects
+	m.material_override = mat
+	m.rotation.y = randf() * TAU
+	m.position = _w(x, y, 0.02)
+	_world.add_child(m)
+	_scorches.append(m)
+	if _scorches.size() > MAX_SCORCH:
+		_scorches.pop_front().queue_free()
 
 func ability(mon: Dictionary) -> void:
 	var f := _f(mon)
@@ -502,6 +581,37 @@ func card_pop(side: int, icon: String, text: String, color: Color) -> void:
 	if side >= 0:
 		_cheer(side)
 
+# A small tag over one spirit (an ability going off).
+func tag_on(mon: Dictionary, text: String, color: Color) -> void:
+	var f := _f(mon)
+	if not f.is_empty():
+		_card_tags.append({"side": -1, "f": f, "txt": text, "col": color, "life": 1.3})
+
+# A trainer plays a tactic card: a speech bubble beside them with the card in it.
+func speech(side: int, key: String, title: String, sub: String) -> void:
+	if is_instance_valid(_bubbles[side]):
+		_bubbles[side].queue_free()
+	var b := Bubble.new(side, key, title, sub)
+	add_child(b)
+	_bubbles[side] = b
+	var at := trainer_screen(side) + Vector2(26 if side == 0 else -26, -62)
+	var bs := b.get_combined_minimum_size()
+	b.size = bs
+	b.pivot_offset = Vector2(0.0 if side == 0 else bs.x, bs.y + Bubble.TAIL)
+	b.position = at - b.pivot_offset
+	b.scale = Vector2.ZERO
+	var spd := maxf(1.0, float(view._speed) * 0.6)   # always up long enough to read
+	var tw := b.create_tween()
+	tw.tween_property(b, "scale", Vector2.ONE, 0.22 / spd).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	tw.tween_interval(2.1 / spd)
+	tw.tween_property(b, "modulate:a", 0.0, 0.2 / spd)
+	tw.tween_callback(b.queue_free)
+	_cheer(side)
+
+# Where a trainer's middle is on screen (their cards fan out behind them).
+func trainer_screen(k: int) -> Vector2:
+	return _to_screen(_w(TRAINER_X[k], 197) + _cam.basis.y * 1.6)
+
 # The trainer steps in place while their spirit goes for it.
 func _cheer(k: int) -> void:
 	var tr: AnimatedSprite3D = _trainers[k]
@@ -533,6 +643,7 @@ func _process(delta: float) -> void:
 	var dt := minf(delta, 0.05) * spd
 	_t += dt
 	_shake = maxf(0.0, _shake - dt * 1.5)
+	_aim_lens()
 	_place(false)
 	for f in _fighters.values():
 		_step(f, dt)
@@ -557,6 +668,7 @@ func _process(delta: float) -> void:
 	_mfx.tick(dt)
 	_cam.h_offset = randf_range(-0.5, 0.5) * _shake
 	_overlay.queue_redraw()
+	_icons.queue_redraw()
 
 func _pick_spot(f: Dictionary) -> void:
 	var k: int = f["side"]
@@ -704,37 +816,109 @@ func _sync(f: Dictionary) -> void:
 
 # ── flat overlay ──────────────────────────────────────────────────────────────
 
-func _proj(x: float, y: float, h: float) -> Vector2:
-	var p := _cam.unproject_position(_w(x, y, h))
+func _to_screen(at: Vector3) -> Vector2:
+	if not _cam.is_inside_tree():
+		return Vector2.ZERO
+	var p := _cam.unproject_position(at)
 	return p * (_overlay.size / Vector2(_vp.size)) if _vp.size.x > 0 else p
 
 func _text(s: String, p: Vector2, col: Color, size: int, outline := 5) -> void:
-	var font := ThemeDB.fallback_font
-	var w := font.get_string_size(s, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x
-	_overlay.draw_string_outline(font, p - Vector2(w / 2, 0), s, HORIZONTAL_ALIGNMENT_LEFT, -1, size, outline, Color(0, 0, 0, 0.85 * col.a))
-	_overlay.draw_string(font, p - Vector2(w / 2, 0), s, HORIZONTAL_ALIGNMENT_LEFT, -1, size, col)
+	var w := _font.get_string_size(s, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x
+	_overlay.draw_string_outline(_font, p - Vector2(w / 2, 0), s, HORIZONTAL_ALIGNMENT_LEFT, -1, size, outline, Color(INK, 0.95 * col.a))
+	_overlay.draw_string(_font, p - Vector2(w / 2, 0), s, HORIZONTAL_ALIGNMENT_LEFT, -1, size, col)
+
+# A slanted bar: the HUD's building block.
+func _slab(r: Rect2, col: Color, lean := 0.25) -> void:
+	if r.size.x < 0.5:
+		return
+	var d := r.size.y * lean
+	_overlay.draw_colored_polygon(PackedVector2Array([r.position + Vector2(d, 0), Vector2(r.end.x + d, r.position.y),
+		r.end, Vector2(r.position.x, r.end.y)]), col)
+
+func _hp_color(fr: float) -> Color:
+	return Color("3ddc62") if fr > 0.5 else (Color("ffc22e") if fr > 0.25 else Color("ff3b3b"))
 
 func _bars(mon: Dictionary, p: Vector2, w: float, big: bool) -> void:
 	var hh := 11.0 if big else 6.0
 	var cost := int(SpiritsData.move_of(SpiritsData.move_key(mon)).get("charge", 3))
 	var ch := mini(int(mon.get("_charge", 0)), cost)
-	_overlay.draw_rect(Rect2(p.x - w / 2 - 2, p.y - 2, w + 4, hh + (7 if big else 5) + 4), Color(0, 0, 0, 0.6))
+	var ch_h := 4.0 if big else 3.0
+	_slab(Rect2(p.x - w / 2 - 3, p.y - 3, w + 6, hh + ch_h + 8), INK)
 	var hp := float(mon.get("current_hp", 0))
 	var mx := maxf(1.0, float(mon.get("hp", 1)))
 	var fr := clampf(hp / mx, 0, 1)
-	_overlay.draw_rect(Rect2(p.x - w / 2, p.y, w * fr, hh),
-		Color("2ad05a") if fr > 0.5 else (Color("f0b020") if fr > 0.25 else Color("f03030")))
+	_slab(Rect2(p.x - w / 2, p.y, w, hh), Color("3a3b4c"))
+	_slab(Rect2(p.x - w / 2, p.y, w * fr, hh), _hp_color(fr))
 	if big:
-		_text("%d / %d" % [int(hp), int(mx)], p + Vector2(0, hh - 1), Color.WHITE, 11, 3)
+		_text("%d / %d" % [int(hp), int(mx)], p + Vector2(0, hh - 1), Color.WHITE, 11, 4)
 	# charge: one segment per charge the move needs
-	var cy := p.y + hh + 2
-	var ch_h := 5.0 if big else 3.0
 	var seg := (w - 2.0 * (cost - 1)) / float(cost)
 	for i in cost:
-		var c := Color("ffd400") if i < ch else Color(1, 1, 1, 0.15)
+		var c := Color("35c8ff") if i < ch else Color("3a3b4c")
 		if i < ch and ch >= cost - 1:
-			c = Color("fff07a")
-		_overlay.draw_rect(Rect2(p.x - w / 2 + i * (seg + 2.0), cy, seg, ch_h), c)
+			c = Color("c9f3ff") if int(_t * 8) % 2 == 0 else Color("35c8ff")
+		_slab(Rect2(p.x - w / 2 + i * (seg + 2.0), p.y + hh + 2, seg, ch_h), c)
+
+# ── top corners: each player's portrait, then their team ──────────────────────
+const PORTRAIT := 66.0
+const ICON := 46.0
+
+# A sprite trimmed to what's drawn (`head` = just the top of a trainer), and in
+# grey for a spirit that has fainted.
+static func _icon(key: String, tex: Texture2D, head: bool, grey: bool) -> Texture2D:
+	var id := "%s %s %s" % [key, head, grey]
+	if tex == null or _icon_cache.has(id):
+		return _icon_cache.get(id)
+	var img := tex.get_image()
+	if img.is_compressed():
+		img.decompress()
+	img.convert(Image.FORMAT_RGBA8)
+	var used := img.get_used_rect()
+	var side := maxi(used.size.x, used.size.y)
+	var from := used.position + (used.size - Vector2i(side, side)) / 2
+	if head:
+		side = int(used.size.y * 0.56)
+		from = Vector2i(used.get_center().x - side / 2, used.position.y - 2)
+	var out := Image.create(side, side, false, Image.FORMAT_RGBA8)
+	out.blit_rect(img, Rect2i(from, Vector2i(side, side)).intersection(Rect2i(Vector2i.ZERO, img.get_size())), (-from).clamp(Vector2i.ZERO, Vector2i(side, side)))
+	if grey:
+		out.adjust_bcs(0.75, 0.9, 0.0)
+	_icon_cache[id] = ImageTexture.create_from_image(out)
+	return _icon_cache[id]
+
+func _draw_icons() -> void:
+	if view == null:
+		return
+	for k in 2:
+		var dir := 1.0 if k == 0 else -1.0
+		var x := 14.0 if k == 0 else _icons.size.x - 14.0   # runs inward from the corner
+		var disc = view.get("_team_disc") if k == 0 else view.get("_opp_disc")
+		var face: Texture2D = disc.tex if disc and _trainers[k] else null
+		if face:
+			var r := Rect2(x if k == 0 else x - PORTRAIT, 10, PORTRAIT, PORTRAIT)
+			_icons.draw_style_box(UIKit.box(SIDE_COLOR[k].darkened(0.45), 12, 4, INK), r)
+			_icons.draw_texture_rect(_icon(face.resource_path, face, true, false), Rect2(r.position + Vector2(5, 5), r.size - Vector2(10, 10)), false)
+			_icons.draw_style_box(UIKit.box(Color.TRANSPARENT, 10, 3, SIDE_COLOR[k]), r.grow(-3))
+			x += dir * (PORTRAIT + 8)
+		var side := _side_list(k)
+		for i in side.size():
+			var mon: Dictionary = side[i]
+			var hp := float(mon.get("current_hp", 0))
+			var out := hp <= 0.0
+			var r := Rect2(x if k == 0 else x - ICON, 14, ICON, ICON)
+			var lead: bool = i == _active_idx(k) and not out
+			_icons.draw_style_box(UIKit.box(Color(0.5, 0.5, 0.54, 0.95) if out else Color(0.96, 0.96, 0.92, 0.92), 8, 3, SIDE_COLOR[k] if lead else INK), r)
+			var nm := String(mon.get("name", ""))
+			var pic := _icon(nm, SpiritsData.sprite_tex(nm, "front"), false, out)
+			if pic:
+				var q := r.grow(-4)
+				if k == 0:   # yours face right, like on the court
+					q.size.x = -q.size.x   # (a negative width mirrors it in place)
+				_icons.draw_texture_rect(pic, q, false, Color(1, 1, 1, 0.8) if out else Color.WHITE)
+			var fr := clampf(hp / maxf(1.0, float(mon.get("hp", 1))), 0, 1)
+			_icons.draw_rect(Rect2(r.position.x + 2, r.end.y + 3, ICON - 4, 9), INK)
+			_icons.draw_rect(Rect2(r.position.x + 4, r.end.y + 5, (ICON - 8) * fr, 5), _hp_color(fr))
+			x += dir * (ICON + 5)
 
 # Buff/debuff tags only while one is active: "A▲" blue, "D▼2" red…
 func _stat_tags(mon: Dictionary, p: Vector2, size: int) -> void:
@@ -757,49 +941,104 @@ func _stat_tags(mon: Dictionary, p: Vector2, size: int) -> void:
 func _draw_overlay() -> void:
 	if view == null:
 		return
-	for k in 2:
-		if _trainers[k] and _trainer_names[k] != "":
-			var tp := _proj(TRAINER_X[k], 185 + TOKEN_NUDGE, 3.8)
-			_text(_trainer_names[k], tp, Color(1, 1, 1, 0.9), 15)
 	for f in _fighters.values():
 		var mon: Dictionary = f["mon"]
 		if f["st"] == "gone":
 			continue
 		if f["role"] == "field" and f["st"] != "faint":
-			var p := _proj(f["x"], f["y"], f["h"] + 5.0)
-			_text("%s %s" % [mon.get("name", "?"), SpiritsData.star_text(mon.get("stars", 0))], p + Vector2(0, -8), Color.WHITE, 17)
-			_bars(mon, p, 104, true)
-			_stat_tags(mon, p + Vector2(0, 40), 14)
+			var p := _head(f) + Vector2(0, -22)
+			p.y = maxf(p.y, 104)   # never under the name plates
+			_text("%s %s" % [mon.get("name", "?"), SpiritsData.star_text(mon.get("stars", 0))], p + Vector2(0, -9), Color.WHITE, 16, 6)
+			_bars(mon, p, 100, true)
+			_stat_tags(mon, _to_screen(_feet(f)) + Vector2(0, 24), 14)
 			if f["flash"] > 0:
-				_text("✦ " + String(f["move_name"]), p + Vector2(0, -30), Color("ffd400"), 22, 6)
+				_text(String(f["move_name"]).to_upper() + "!", p + Vector2(0, -32), Color("ffe23a"), 24, 8)
 		elif f["role"] == "bench" and f["st"] == "idle":
-			var bp := _proj(f["x"], f["y"], 0)
-			_bars(mon, bp + Vector2(0, 6), 50, false)
-			_stat_tags(mon, bp + Vector2(0, 30), 11)
-	var stack := [0, 0, 0]
+			var bp := _to_screen(_feet(f))
+			_bars(mon, bp + Vector2(0, 12), 50, false)
+			_stat_tags(mon, bp + Vector2(0, 40), 11)
+	var mid := _overlay.size.x * 0.5
+	var rnd: int = view.get("_round_num") if view.get("_round_num") else 0
+	if rnd > 0 and not view._over:
+		_slab(Rect2(mid - 62, 18, 120, 30), INK)
+		_text("ROUND %d" % rnd, Vector2(mid, 40), Color.WHITE, 18, 0)
+	var stack := {}
 	for tag in _card_tags:
 		var side: int = tag["side"]
-		var anchor := _proj(340, 150, 6.5)
+		var anchor := Vector2(mid, 112)
+		var key = side
+		var f: Dictionary = tag.get("f", {})
 		if side >= 0:
-			var f := _foe_on_field(1 - side)   # (the field fighter OF this side)
-			if not f.is_empty():
-				anchor = _proj(f["x"], f["y"], f["h"] + 5.0) + Vector2(0, -52)
-		var rise: float = (1.8 - tag["life"]) * 14.0
-		var pos: Vector2 = anchor + Vector2(0, -rise - stack[side + 1] * 26)
-		stack[side + 1] += 1
-		var a := minf(1.0, tag["life"] * 3.0)
-		var font := ThemeDB.fallback_font
-		var w := font.get_string_size(tag["txt"], HORIZONTAL_ALIGNMENT_LEFT, -1, 14).x + 16
-		var bg: Color = Color(0.06, 0.04, 0.14, 0.92 * a)
-		var edge: Color = tag["col"]
-		edge.a = a
-		_overlay.draw_rect(Rect2(pos.x - w / 2, pos.y - 17, w, 23), bg)
-		_overlay.draw_rect(Rect2(pos.x - w / 2, pos.y - 17, w, 23), edge, false, 2.0)
-		var tc: Color = tag["col"]
-		tc.a = a
-		_text(tag["txt"], pos, tc, 14, 3)
+			f = _foe_on_field(1 - side)   # (the field fighter OF this side)
+		if not f.is_empty():
+			anchor = _head(f) + Vector2(0, -60)
+			key = int(f["mon"].get("_fid", 0)) + 10
+		stack[key] = int(stack.get(key, 0)) + 1
+		var pos: Vector2 = anchor + Vector2(0, -(1.8 - tag["life"]) * 8.0 - (stack[key] - 1) * 28)
+		var fade := minf(1.0, tag["life"] * 3.0)
+		var w := _font.get_string_size(tag["txt"], HORIZONTAL_ALIGNMENT_LEFT, -1, 14).x + 20
+		pos.x = clampf(pos.x, w / 2 + 10, _overlay.size.x - w / 2 - 10)
+		pos.y = maxf(pos.y, 100)
+		_slab(Rect2(pos.x - w / 2 - 3, pos.y - 18, w, 24), Color(INK, fade))
+		_slab(Rect2(pos.x - w / 2 - 3, pos.y + 4, w, 3), Color(tag["col"], fade))
+		_text(tag["txt"], pos, Color(tag["col"], fade), 14, 0)
 	for pp in _pops:
-		var q := _proj(pp["x"], pp["y"], pp["h"])
+		var q := _to_screen(_w(pp["x"], pp["y"]) + _cam.basis.y * pp["h"])
 		var c: Color = pp["col"]
 		c.a = minf(1.0, pp["life"] * 2)
-		_text(pp["txt"], q, c, 24, 6)
+		_text(pp["txt"], q, c, 30, 9)
+	if view._over:
+		_draw_result(mid)
+
+func _draw_result(mid: float) -> void:
+	var win: int = 0 if view._won else 1
+	var nm := String(_trainer_names[win])
+	var txt := "%s WINS!" % nm.to_upper()
+	if nm == "":
+		txt = "DEFEATED!"          # lost to a wild spirit / NPC
+	elif nm == "YOU":
+		txt = "YOU WIN!"
+	var y := _overlay.size.y * 0.42
+	_slab(Rect2(-60, y - 58, _overlay.size.x + 120, 84 + end_lines.size() * 24), Color(INK, 0.88))
+	_slab(Rect2(-60, y - 64, _overlay.size.x + 120, 6), SIDE_COLOR[win])
+	_text(txt, Vector2(mid, y), Color.WHITE, 46, 0)
+	for i in end_lines.size():
+		_text(end_lines[i], Vector2(mid, y + 30 + i * 24), Color("d3c4ff"), 15, 0)
+
+# ── the speech bubble ─────────────────────────────────────────────────────────
+class Bubble:
+	extends PanelContainer
+	const TAIL := 20.0
+	var _side := 0
+
+	func _init(side: int, key: String, title: String, sub: String) -> void:
+		_side = side
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var sb := UIKit.box(Color.WHITE, 14, 4, INK, Vector2(12, 10))
+		add_theme_stylebox_override("panel", sb)
+		var row := UIKit.hbox(10)
+		add_child(row)
+		if key != "":
+			var cv := CardView.new(key, Vector2(57, 76))
+			cv.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			row.add_child(cv)
+		var col := UIKit.vbox(2)
+		col.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		row.add_child(col)
+		var head := UIKit.label(title, 18, INK)
+		head.add_theme_constant_override("outline_size", 0)
+		col.add_child(head)
+		if sub != "":
+			var l := UIKit.wrap_label(sub, 12, 150)
+			l.add_theme_color_override("font_color", Color("4a4b5e"))
+			l.add_theme_constant_override("outline_size", 0)
+			l.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+			col.add_child(l)
+
+	# the tail points down at the trainer who is talking
+	func _draw() -> void:
+		var x := 22.0 if _side == 0 else size.x - 22.0
+		var d := 1.0 if _side == 0 else -1.0
+		var tip := Vector2(x - 14 * d, size.y + TAIL)
+		draw_colored_polygon(PackedVector2Array([Vector2(x - 6 * d, size.y - 4), Vector2(x + 24 * d, size.y - 4), tip]), INK)
+		draw_colored_polygon(PackedVector2Array([Vector2(x - 2 * d, size.y - 5), Vector2(x + 17 * d, size.y - 5), tip + Vector2(3 * d, -7)]), Color.WHITE)

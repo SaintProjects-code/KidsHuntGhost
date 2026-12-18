@@ -312,8 +312,8 @@ func _on_turn_started(idx: int) -> void:
 	if not p.stolen.is_empty():
 		EventBus.log_entry.emit(idx, "☠ The Grim Gang still has %s — win it back at %s!" % [
 			", ".join(p.stolen.map(func(m): return String(m.get("name", "?")))), graph.label(GameState.gang_hideout)], "#ff9f9f")
-	# rewards / evolutions earned off-turn (or in last turn's battles) happen now
-	BonusReward.run_pending(idx)
+	# level-ups (evolution first, then the choices) happen at the start of the turn
+	await BonusReward.run_pending(idx)
 
 func _tick_traits(i: int) -> void:
 	var p: PlayerData = GameState.players[i]
@@ -352,7 +352,6 @@ func _on_end_turn_pressed() -> void:
 		return
 	end_turn_button.disabled = true
 	Sfx.play("click")
-	await BonusReward.run_pending(GameState.current_player_index)   # e.g. a Star Candy played after moving
 	TurnSystem.advance_turn()
 
 func _unhandled_key_input(ev: InputEvent) -> void:
@@ -389,7 +388,6 @@ func _on_dice_rolled(total: int, faces: Array) -> void:
 		EventBus.log_entry.emit(idx, "🏜 The sandstorm slows %s down (−1)." % p.player_name, "#e0c080")
 	info_label.text = "%s rolled %d" % [p.player_name, total]
 	await _move_player(idx, total)
-	await BonusReward.run_pending(idx)   # evolutions from this move's battles/catches, after the battle closes
 	if p.is_cpu:
 		await get_tree().create_timer(CPU_END_TURN_DELAY).timeout
 		TurnSystem.advance_turn()
@@ -432,7 +430,6 @@ func _fly_to_trail(i: int) -> void:
 	Sfx.play("whoosh")
 	_teleport_trail(i)
 	EventBus.log_entry.emit(i, "%s flies to the Spectral Trail!" % GameState.players[i].player_name, "#ffd24d")
-	await BonusReward.run_pending(i)
 	if not GameState.players[i].is_cpu:
 		end_turn_button.disabled = false
 
@@ -460,7 +457,6 @@ func _jump_to_town(i: int, city: String, verb: String) -> void:
 	_teleport_to_city(i, city)
 	await _resolve_city(i, city)
 	await _check_all_whiteouts(i)
-	await BonusReward.run_pending(i)
 	_moving = false
 	_jumping = false
 	if not GameState.players[i].is_cpu:
@@ -554,6 +550,25 @@ func _current_node(i: int) -> String:
 
 func _at_city(i: int) -> bool:
 	return _at_node(i) and graph.is_city(_current_node(i))
+
+# What player i's surroundings look like, for the battle ground: "city:D" in or
+# on the paved streets of a built-up town, "village:A" in or right beside a
+# small one, otherwise "grass:<road>".
+const VILLAGE_REACH := 8.0 * 16.0
+
+func battle_place(i: int) -> String:
+	var here: Vector2 = _token_base[i]
+	var near: String = graph.cities[0]
+	for c in graph.cities:
+		if here.distance_to(graph.node_pos[c]) < here.distance_to(graph.node_pos[near]):
+			near = c
+	var view := get_node_or_null("Board3DView")
+	if view and view.is_paved(here):
+		return "city:" + near
+	var villages: Array = GameData.map_info(GameState.active_map).get("villages", graph.cities)
+	if villages.has(near) and here.distance_to(graph.node_pos[near]) <= VILLAGE_REACH:
+		return "village:" + near
+	return "grass:%d" % _route_of[i]
 
 func _on_trail(i: int) -> bool:
 	var route: Dictionary = graph.routes[_route_of[i]]
@@ -692,7 +707,7 @@ func _pick_route(i: int, node_name: String, came: int) -> int:
 		if labels.count(labels[k]) > 1:
 			labels[k] += " #%d" % (k + 1)
 	_set_idle(i)
-	var pick: int = await _show_choice("Which way?   (%d move%s left)" % [_moves_left, "" if _moves_left == 1 else "s"], labels)
+	var pick: int = await _show_road_bar(labels)
 	return opts[pick]
 
 func _best_points() -> int:
@@ -982,6 +997,59 @@ func _fit_event_font() -> void:
 	while size > 16 and f.get_string_size(event_body.text, HORIZONTAL_ALIGNMENT_CENTER, -1, size).x > max_w:
 		size -= 2
 	event_body.add_theme_font_size_override("font_size", size)
+
+# Road forks: a slim bar under the turn banner ("Which way?", moves left, one
+# button per road) so the board and its arrows stay visible.
+func _show_road_bar(labels: Array) -> int:
+	var vb: VBoxContainer = choice_title.get_parent()
+	choice_title.hide()
+	vb.offset_left = 12; vb.offset_right = -12; vb.offset_top = 8; vb.offset_bottom = -8
+	UIKit.clear(choice_buttons)
+	choice_buttons.add_theme_constant_override("separation", 8)
+	_choice_count = labels.size()
+	var sign := TextureRect.new()
+	sign.texture = CardsData.gi("direction-signs")
+	sign.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	sign.custom_minimum_size = Vector2(26, 26)
+	sign.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	sign.modulate = UIKit.GOLD
+	choice_buttons.add_child(sign)
+	choice_buttons.add_child(UIKit.label("Which way?", 20, UIKit.GOLD))
+	var pill := PanelContainer.new()
+	pill.add_theme_stylebox_override("panel", UIKit.box(Color(0, 0, 0, 0.35), 12, 1, Color(1, 1, 1, 0.14), Vector2(10, 2)))
+	pill.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	pill.add_child(UIKit.label("%d left" % _moves_left, 14))
+	choice_buttons.add_child(pill)
+	for i in labels.size():
+		var b := Button.new()
+		b.text = "%d  %s" % [i + 1, labels[i]]
+		UIKit.style_button(b, "primary", "s")
+		b.add_theme_font_size_override("font_size", 16)
+		b.custom_minimum_size.y = 38
+		b.pressed.connect(func(): _choice_selected.emit(i))
+		choice_buttons.add_child(b)
+	# top-centre, just under the turn banner, sized to its contents
+	choice_panel.anchor_top = 0.0
+	choice_panel.anchor_bottom = 0.0
+	var w := choice_buttons.get_combined_minimum_size().x + 24
+	choice_panel.offset_left = -w / 2
+	choice_panel.offset_right = w / 2
+	choice_panel.offset_top = 108
+	choice_panel.offset_bottom = 108 + 54
+	choice_panel.show()
+	Juice.pop(choice_panel, 1.04)
+	var idx: int = await _choice_selected
+	Sfx.play("click")
+	choice_panel.hide()
+	# back to the normal centred pop-up for every other choice
+	choice_title.show()
+	vb.offset_left = 24; vb.offset_right = -24; vb.offset_top = 24; vb.offset_bottom = -24
+	choice_buttons.add_theme_constant_override("separation", 12)
+	choice_panel.anchor_top = 0.5
+	choice_panel.anchor_bottom = 0.5
+	choice_panel.offset_left = -260
+	choice_panel.offset_right = 260
+	return idx
 
 func _show_choice(title: String, labels: Array) -> int:
 	choice_title.text = title

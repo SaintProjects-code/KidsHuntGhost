@@ -184,6 +184,11 @@ func local_stats() -> Dictionary:
 		return {}
 	return {"loads": _local.page_loads, "visitor": _local.last_visitor, "https": _local.https_tries}
 
+# What the QR code opens: the phone page with the room code filled in. (The code
+# sits after the #, which stays on the phone and is never sent to a server.)
+func join_url() -> String:
+	return "%s/#%s" % [phone_url(), code]
+
 func _open() -> void:
 	_ws = WebSocketPeer.new()
 	_was_open = false
@@ -306,7 +311,7 @@ func _on_phone(id: String, data) -> void:
 # A minigame button: press/release that player's shared-keyboard key.
 func _pad(id: String, action: String, down: bool) -> void:
 	var idx := player_of(id)
-	if idx < 0 or not (action in ["action", "left", "middle", "right"]):
+	if idx < 0 or not (action in Controls.ACTIONS):
 		return
 	var k := Controls.key(Controls.slot_of(idx), action)
 	if k == KEY_NONE:
@@ -376,7 +381,12 @@ func _game_view(scene: Node, idx: int) -> Dictionary:
 	if game != null:
 		for lane in game.lanes:
 			if lane["idx"] == idx and lane["human"]:
-				return {"screen": "pad", "title": "🎮 " + String(game.how_to).left(60), "action": "ACTION"}
+				if game.get("_start_btn") != null:   # the rules are up: anyone can start
+					return {"screen": "buttons", "title": game.title, "lines": game.how_to.split("\n"),
+						"buttons": [{"label": "▶ Start!", "gold": true}], "_actions": [game._press_start]}
+				if not game.alive(lane):
+					return {"screen": "wait", "text": "You're out — watch the TV!"}
+				return {"screen": "pad", "title": game.title, "keys": game.phone_pad()}
 		return {"screen": "wait", "text": "Watch the minigame!"}
 	var pm := _pause_menu()
 	if pm and pm.in_view_mode() and idx == GameState.current_player_index:

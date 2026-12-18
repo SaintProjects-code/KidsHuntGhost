@@ -10,6 +10,7 @@ func _ready() -> void:
 		elif a.begins_with("map="):
 			map = int(a.substr(4))
 	DirAccess.make_dir_recursive_absolute(OS.get_user_data_dir() + "/mgtest")
+	get_window().unfocusable = true      # never takes the keyboard
 	GameState.reset()
 	GameState.active_map = map
 	var picks := [["Ivy", "Mossprig", Color("5ad26a")], ["Brooke", "Puddleboo", Color("4aa3df")], ["Ember", "Cinderwisp", Color("ff7a3a")], ["Zap", "Zapkin", Color("ffd24d")],
@@ -38,6 +39,15 @@ func _ready() -> void:
 	get_tree().current_scene = board
 	preload("res://Scenes/UI/Competition/CompetitionWindow.gd").dev_forced_event = ev
 	await get_tree().create_timer(0.8).timeout
+	if "phone" in OS.get_cmdline_user_args():   # wait for a phone: it plays seat 1
+		Remote.start_local()
+		await get_tree().create_timer(0.5).timeout
+		print("JOIN ", Remote.join_url())
+		while Remote.phones.is_empty():
+			await get_tree().process_frame
+		GameState.players[0].remote_id = Remote.phones.keys()[0]
+		GameState.players[0].is_cpu = false
+		humans = 0
 	EventBus.tile_action.emit(0, &"COMPETITION")
 	if humans > 0:   # picks done → these players become humans as the game starts
 		var comp: Node = null
@@ -60,6 +70,12 @@ func _ready() -> void:
 		for k in 30:
 			await get_tree().create_timer(0.4).timeout
 			get_viewport().get_texture().get_image().save_png(OS.get_user_data_dir() + "/mgtest/burst_%s_m%d_%02d.png" % [ev, map, k])
+		get_tree().quit()
+		return
+	if "phone" in OS.get_cmdline_user_args():
+		for k in 120:      # 4 minutes to play on the phone, a picture every 2 s
+			await get_tree().create_timer(2.0).timeout
+			get_viewport().get_texture().get_image().save_png(OS.get_user_data_dir() + "/mgtest/phone_tv.png")
 		get_tree().quit()
 		return
 	for s in [10.0, 15.0, 20.0]:

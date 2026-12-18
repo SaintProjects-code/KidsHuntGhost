@@ -1,182 +1,165 @@
 extends CompGame
-## 👻 Boo Reflex — a reaction duel. Everyone waits in the dark; when the ghost
-## jumps out shouting BOO!, press your ACTION key first. Press too early and
-## you're out of that round. 3 rounds: most round wins, then the fastest total
-## reaction. SPD = quicker CPU reflexes and a longer early-press grace.
+## 👻 Boo Reflex — everyone waits in the dark. When the big ghost jumps out
+## with a BOO!, press first. Each round the slowest (or anyone who jumped the
+## gun) loses a heart; two hearts each. Now and then a small ghost peeks out to
+## fool you. SPD = a tiny head start on your time (and quicker CPU reflexes),
+## DEF = a press just before the BOO! is forgiven (counts as slow, not early).
 
-const ROUNDS := 3
-const RESULT_TIME := 1.4
+const RESULT_TIME := 1.7
+const TOO_SLOW := 1.5
 
-var _round := 0
+var _round := 1
 var _state := "wait"        # wait / boo / result
 var _state_t := 0.0
-var _boo_at := 0.0
+var _boo_at := 2.0
+var _fake_at := -1.0        # when the little ghost peeks (-1 = not this round)
+var _best := 99.0
 
 func _init_game() -> void:
 	record_key = "boo_reflex"
 	record_lower_better = true   # fastest single reaction
-	layout = Layout.COLUMNS
-	how_to = "Wait for the BOO!… then press your key FIRST. Too early and you sit out the round!"
-	custom_minimum_size = Vector2(640, 440)
+	action_name = "BOO!"
+	how_to = "Wait for the BIG ghost to shout BOO!… then press first.\nThe slowest loses a heart. So does pressing too early!"
 	for lane in lanes:
-		lane.merge({"wins": 0, "react": [], "pressed": -1.0, "early": false,
-			"cpu_react": 0.0, "spd": int(lane["spirit"].get("spd", 2))})
+		lane.merge({"pressed": -1.0, "early": false, "cpu_react": 0.0, "total": 0.0, "spd": int(lane["spirit"].get("spd", 3)),
+			"head": int(lane["spirit"].get("spd", 3)) * 0.006, "calm": int(lane["spirit"].get("def", 3)) * 0.02})
+		lane["hearts"] = 2
 	_new_round()
 
 func _new_round() -> void:
 	_state = "wait"
 	_state_t = 0.0
-	_boo_at = randf_range(1.4, 3.6)
+	_boo_at = randf_range(1.5, 3.8)
+	_fake_at = randf_range(0.6, _boo_at - 0.8) if _round > 1 and randf() < 0.45 else -1.0
 	for lane in lanes:
 		lane["pressed"] = -1.0
 		lane["early"] = false
-		lane["cpu_react"] = randf_range(0.22, 0.5) - lane["spd"] * 0.02
+		lane["cpu_react"] = randf_range(0.24, 0.52) - lane["spd"] * 0.02
+		lane["cpu_fooled"] = _fake_at > 0.0 and randf() < 0.12
+
+func score(lane: Dictionary) -> float:
+	return lane["hearts"] * 100.0 - lane["total"]
 
 func _tick(delta: float) -> void:
 	_state_t += delta
 	match _state:
 		"wait":
+			for lane in survivors():
+				if not lane["human"] and lane["cpu_fooled"] and _state_t >= _fake_at + lane["cpu_react"]:
+					_press(lane)
 			if _state_t >= _boo_at:
 				_state = "boo"
 				_state_t = 0.0
+				stage.shake(1.0)
 				Sfx.play("boo")
 		"boo":
-			for lane in lanes:
-				if not lane["human"] and lane["pressed"] < 0.0 and _state_t >= lane["cpu_react"]:
+			for lane in survivors():
+				if not lane["human"] and _state_t >= lane["cpu_react"]:
 					_press(lane)
-			var waiting := lanes.filter(func(l): return l["pressed"] < 0.0 and not l["early"])
-			if waiting.is_empty() or _state_t > 2.5:
+			if survivors().all(func(l): return l["pressed"] >= 0.0 or l["early"]) or _state_t > TOO_SLOW:
 				_score_round()
 		"result":
 			if _state_t >= RESULT_TIME:
 				_round += 1
-				if _round >= ROUNDS:
-					var best := 99.0
-					for lane in lanes:
-						for v in lane["react"]:
-							best = minf(best, v)
-					result_value = best if best < 99.0 else 0.0
-					finish()
-				else:
-					_new_round()
+				_new_round()
 
 func _press(lane: Dictionary) -> void:
 	if lane["pressed"] >= 0.0 or lane["early"]:
 		return
-	if _state == "wait":
+	if _state == "wait" and _boo_at - _state_t <= lane["calm"] and lane["human"]:
+		lane["pressed"] = 0.35      # nerves held, just: counts as slow
+		stage.pop(lane["n3"], "PHEW!", Color("c8c8e0"), 6.4, 1.2)
+	elif _state == "wait":
 		lane["early"] = true
 		Sfx.play("error")
+		stage.pop(lane["n3"], "TOO EARLY!", Color("ff6a6a"), 6.4, 1.2)
 	elif _state == "boo":
-		lane["pressed"] = _state_t
-		lane["react"].append(_state_t)
+		lane["pressed"] = maxf(0.0, _state_t - lane["head"])
+		_best = minf(_best, lane["pressed"])
+		stage.pop(lane["n3"], "%d ms" % int(lane["pressed"] * 1000.0), Color.WHITE, 6.4, 1.4)
 
+# Early pressers lose a heart; if nobody was early, the slowest does. When that
+# would be everyone, the round doesn't count.
 func _score_round() -> void:
-	var best: Dictionary = {}
-	for lane in lanes:
-		if lane["pressed"] >= 0.0 and (best.is_empty() or lane["pressed"] < best["pressed"]):
-			best = lane
-	if not best.is_empty():
-		best["wins"] += 1
-		Sfx.play("pop")
 	_state = "result"
 	_state_t = 0.0
+	var in_play := survivors()
+	for lane in in_play:
+		lane["total"] += lane["pressed"] if lane["pressed"] >= 0.0 else TOO_SLOW
+	var losers: Array = in_play.filter(func(l): return l["early"])
+	if losers.is_empty():
+		losers = in_play.filter(func(l): return l["pressed"] < 0.0)
+		if losers.is_empty():
+			var slow: float = in_play.map(func(l): return l["pressed"]).max()
+			losers = in_play.filter(func(l): return l["pressed"] >= slow)
+	if losers.size() < in_play.size() or lanes.size() == 1:
+		for lane in losers:
+			lose_heart(lane)
+		for lane in in_play:
+			if not losers.has(lane) and lane["pressed"] == in_play.map(func(l): return l["pressed"] if l["pressed"] >= 0.0 else 99.0).min():
+				stage.pop(lane["n3"], "FIRST!", Color("ffd24d"), 8.2, 1.4, 30)
+	result_value = _best if _best < 99.0 else 0.0
 
-func _on_action(lane: Dictionary, action: String) -> void:
-	if action == "action":
-		_press(lane)
+func _on_action(lane: Dictionary, _action: String) -> void:
+	_press(lane)
 
-func _total_react(lane: Dictionary) -> float:
-	var sum := 0.0
-	for v in lane["react"]:
-		sum += v
-	return sum + (ROUNDS - lane["react"].size()) * 3.0   # a missed round costs 3s
+# ── 3D ────────────────────────────────────────────────────────────────────────
+var _ghost: Node3D
+var _peek: Node3D
+var _light: MeshInstance3D
 
-func ranks() -> Array:
-	var sorted := lanes.duplicate()
-	sorted.sort_custom(func(a, b):
-		if a["wins"] != b["wins"]:
-			return a["wins"] > b["wins"]
-		return _total_react(a) < _total_react(b))
-	return sorted.map(func(l): return l["idx"])
-
-func result_text() -> String:
-	var best := _lane_by_idx(ranks()[0])
-	return "👻 %s has the fastest reflexes! (%d wins)" % [best["name"], best["wins"]]
-
-func _draw_game() -> void:
-	var boo := _state == "boo" or (_state == "result" and _state_t < 0.6)
+func _build_3d(s) -> void:
+	s.ground(place, 0.9)
+	s.aim(s.LOW_FROM, s.LOW_AT)
+	var gap := minf(38.0 / lanes.size(), 9.0)
+	# a ring of carved pumpkins round the clearing
+	for k in 9:
+		var a := PI + PI * k / 8.0
+		_pumpkin(s, Vector3(cos(a) * 15.0, 0, sin(a) * 6.5 + 0.5))
+	for x in [-18.0, 18.0]:
+		_pumpkin(s, Vector3(x, 0, 6.5))
+	_light = s.glow(17.0, Color("b48cff"), Vector3(0, 0.1, -3))
 	for i in lanes.size():
 		var lane: Dictionary = lanes[i]
-		var r := lane_rect(i)
-		lane_card(lane, r, Color("05040c") if not boo else Color("3a0d4a"), Color("120a24") if not boo else Color("7a1a3a"))
-		var c := r.get_center() + Vector2(0, 30)
-		var tint := Color(1, 1, 1, 0.35) if lane["early"] else Color.WHITE
-		shadow(c + Vector2(0, 30), 22, 6)
-		draw_spirit(lane, c, 24.0, tint)
-		if boo and lane["pressed"] < 0.0 and not lane["early"]:
-			text(Vector2(r.position.x, c.y - 70), "BOO!", 40, Color(1, 0.9, 0.3), r.size.x, 8)
-		if lane["early"]:
-			text(Vector2(r.position.x, c.y - 60), "Too early!", 20, Color(1, 0.4, 0.4), r.size.x, 5)
-		elif lane["pressed"] >= 0.0:
-			text(Vector2(r.position.x, c.y - 60), "%.2fs" % lane["pressed"], 22, Color(0.6, 1, 0.7), r.size.x, 5)
-		for k in lane["wins"]:
-			draw_circle(Vector2(r.position.x + 20 + k * 18, r.end.y - 20), 7, UIKit.GOLD)
-		nameplate(lane, r.position + Vector2(8, 30), "round %d/%d" % [mini(_round + 1, ROUNDS), ROUNDS])
-	if _state == "wait" and running:
-		text(Vector2(0, size.y - 14), "…wait for it…", 16, Color(1, 1, 1, 0.6), size.x, 3)
+		var x: float = s.lane_x(i, lanes.size(), gap)
+		lane["area"] = Rect2(x - gap * 0.5, -14, gap, 28)
+		s.glow(3.4, Color(lane["color"]).darkened(0.35), Vector3(x, 0.08, 5))
+		add_spirit(s, lane, Vector3(x, 0, 5), clampf(gap / 9.0, 0.6, 1.0) * 0.85, i < lanes.size() / 2)
+	_ghost = s.spirit("Wispy", Color("f3e6ff"), Vector3(0, 0, -4.5), 2.0, false)
+	_peek = s.spirit("Wispy", Color("8a80a8"), Vector3(0, 0, -5), 0.6, false)
+	_peek.visible = false
 
-# ── 3D (3D maps) ──────────────────────────────────────────────────────────────
-func _build_3d(v) -> void:
-	var gap := 4.6
-	v.sky(Color("06050c"), 0.12, 0.15)
-	v.aim(Vector3(0, 6, 10 + lanes.size() * 2.3), Vector3(0, 1.5, 0))
-	v.box(Vector3(lanes.size() * gap + 4, 0.4, 7), Color("2a2040"), Vector3(0, -0.2, 0.5))
-	v.box(Vector3(3, 2, 2), Color("5a3a20"), Vector3(0, 1, -2.5))
-	for i in lanes.size():
-		var lane: Dictionary = lanes[i]
-		lane["n3"] = v.spirit(lane["tex"], lane["color"], Vector3(v.lane_x(i, lanes.size(), gap), 0, 2), 0.04)
-		lane["j3"] = 0.0
-		lane["pop3"] = false
-		var l := lane
-		v.tag(lane["n3"], func(): return "%s %s  %s" % [l["name"], key_hint(l), "★".repeat(l["wins"])], lane["color"].lightened(0.2), 2.8, 15)
-	_boo3 = v.spirit(SpiritsData.sprite_tex("Wispy", "front"), Color(0, 0, 0, 0), Vector3(0, 0, -2.5), 0.12)
-	_boo3.scale = Vector3.ONE * 0.01
-	_spot3 = v.lamp(Color.WHITE, Vector3(0, 6, 3), 0.0, 20)
+func _pumpkin(s, at: Vector3) -> void:
+	s.glow(2.4, Color("b45a14"), at + Vector3(0, 0.08, 0))
+	var p: MeshInstance3D = s.ball(0.75, Color("ff8a20"), at + Vector3(0, 0.6, 0), true)
+	p.scale = Vector3(1.1, 0.85, 1.1)
+	s.box(Vector3(0.18, 0.4, 0.18), Color("3f7a2a"), at + Vector3(0, 1.35, 0))
+	for e in [-0.28, 0.28]:
+		s.box(Vector3(0.2, 0.2, 0.1), Color("3a1a08"), at + Vector3(e, 0.75, 0.74), true)
+	s.box(Vector3(0.6, 0.12, 0.1), Color("3a1a08"), at + Vector3(0, 0.4, 0.74), true)
 
-var _boo3: Node3D
-var _spot3: OmniLight3D
-var _boo_popped := false
-
-func _update_3d(v, delta: float) -> void:
-	var out := _state == "boo" or _state == "result"
-	_boo3.scale = Vector3.ONE * (minf(1.0, _boo3.scale.x + delta * 7.0) if out else 0.01)
-	_boo3.position.y = minf(1.8, _boo3.position.y + delta * 9.0) if out else 0.0
-	_spot3.light_energy = 3.0 if out else 0.0
-	if _state == "boo" and not _boo_popped:
-		_boo_popped = true
-		v.pop(_boo3, "BOO!", Color.WHITE, 5.5, 1.2, 48)
-	if _state == "wait":
-		_boo_popped = false
-	var best := {}
-	for lane in lanes:
-		if lane["pressed"] >= 0.0 and (best.is_empty() or lane["pressed"] < best["pressed"]):
-			best = lane
+func _update_3d(s, delta: float) -> void:
+	var out := _state != "wait" and running or ended
+	var grow := lerpf(_ghost.scale.x, 1.0 if out else 0.01, minf(1.0, delta * (22.0 if out else 9.0)))
+	_ghost.scale = Vector3.ONE * maxf(0.01, grow)
+	_ghost.visible = grow > 0.05
+	s.set_height(_ghost, 0.6 + sin(t * 5.0) * 0.35)
+	_light.visible = _ghost.visible
+	var peeking := running and _state == "wait" and _fake_at > 0.0 and _state_t > _fake_at and _state_t < _fake_at + 0.6
+	if peeking and not _peek.visible:
+		_peek.position.x = [-9.0, 0.0, 9.0].pick_random()
+		s.pop(_peek, "psst!", Color("c9c0e8"), 4.5, 0.6, 20)
+	_peek.visible = peeking
 	for lane in lanes:
 		var n: Node3D = lane["n3"]
-		var jumped: bool = lane["pressed"] >= 0.0
-		lane["j3"] = minf(1.0, lane["j3"] + delta * 6.0) if jumped else maxf(0.0, lane["j3"] - delta * 3.0)
-		n.position.y = sin(lane["j3"] * PI) * 1.6
-		v.sprite_of(n).modulate = Color(1.6, 0.5, 0.5) if lane["early"] else Color.WHITE
-		if _state == "wait":
-			lane["pop3"] = false
-		elif not lane["pop3"] and (jumped or lane["early"]):
-			lane["pop3"] = true
-			if lane["early"]:
-				v.pop(n, "Too early!", Color("ff6a6a"), 3.0)
-			else:
-				v.pop(n, "%d ms" % int(lane["pressed"] * 1000.0), Color.WHITE, 3.0)
-		if _state == "result" and lane == best and not lane.get("first3", false):
-			lane["first3"] = true
-			v.pop(n, "FIRST!", Color("ffd24d"), 3.6, 1.3, 28)
-		if _state == "wait":
-			lane["first3"] = false
+		var hop := 0.0
+		if lane["pressed"] >= 0.0 and _state == "boo":
+			hop = sin(clampf((_state_t - lane["pressed"]) * 4.0, 0, 1) * PI) * 2.0
+		s.set_height(n, hop)
+		s.squash(n, Vector2(1.0 + sin(t * 3.0 + lane["idx"]) * 0.02, 1.0 - sin(t * 3.0 + lane["idx"]) * 0.02))
+
+func _draw_hud(c: Control) -> void:
+	if _state == "boo" or (_state == "result" and _state_t < 0.4):
+		stage.label(c, "BOO!", Vector2(size.x * 0.5, size.y * 0.33), Color("ffe23a"), 110, 24)
+	elif _state == "wait":
+		_plate("Round %d — wait for it…" % _round, Vector2(size.x * 0.5, size.y - 26), 17, Color("d3c4ff"), Color("b48cff"))

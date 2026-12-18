@@ -25,9 +25,10 @@ static func bonus_for(spirit: Dictionary) -> int:
 		b += 1
 	return b
 
-# Dice rolled for a set of Lantern cards (the free die included).
-static func dice_for(lanterns: Array) -> int:
-	var n := 1
+# Dice rolled for a set of Lantern cards (the free die included), plus one
+# more free die when you beat the spirit in a fight first.
+static func dice_for(lanterns: Array, spirit: Dictionary = {}) -> int:
+	var n := 2 if spirit.get("_beaten", false) else 1
 	for k in lanterns:
 		n += int(CardsData.card(k).get("dice", 0))
 	return n
@@ -39,7 +40,7 @@ static func is_sure(lanterns: Array) -> bool:
 static func chance(spirit: Dictionary, lanterns: Array) -> int:
 	if is_sure(lanterns):
 		return 100
-	return int(round(sum_at_least(dice_for(lanterns), target_for(spirit) - bonus_for(spirit)) * 100.0))
+	return int(round(sum_at_least(dice_for(lanterns, spirit), target_for(spirit) - bonus_for(spirit)) * 100.0))
 
 # P(sum of n six-sided dice ≥ need), counted exactly.
 static func sum_at_least(n: int, need: int) -> float:
@@ -62,7 +63,7 @@ func _on_catch_attempted(player_idx: int, spirit: Dictionary, lanterns: Array) -
 	var total: int = int(spirit.get("_roll", -1))
 	if total < 0:
 		total = 0
-		for d in dice_for(lanterns):
+		for d in dice_for(lanterns, spirit):
 			total += randi_range(1, 6)
 	spirit.erase("_roll")
 	if is_sure(lanterns) or total + bonus_for(spirit) >= target_for(spirit):
@@ -73,7 +74,7 @@ func _on_catch_attempted(player_idx: int, spirit: Dictionary, lanterns: Array) -
 
 func _succeed(player_idx: int, spirit: Dictionary) -> void:
 	var p: PlayerData = GameState.players[player_idx]
-	for k in ["catch_fails", "_lured"]:
+	for k in ["catch_fails", "_lured", "_beaten"]:
 		spirit.erase(k)
 	spirit["current_hp"] = spirit["hp"]
 	spirit["stars"] = 0

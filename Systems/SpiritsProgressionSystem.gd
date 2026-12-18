@@ -1,60 +1,64 @@
 extends Node
-## Autoloaded. Stars: duplicate catches, battle credits, events and Star Candy.
-## Each whole star is a small stat bump; 3 stars hand off to BonusReward.
+## Autoloaded. LEVELS (stored in "stars", 0-3, so battle code keeps working):
+## every battle a spirit fights in gives 1 EXP ("exp"); Balance.LEVEL_BATTLES
+## says how many it takes to reach Lv 1, 2 and 3. Events, Star Candy and
+## duplicate catches give a whole level; catching and PvP wins give bonus EXP.
+## Level-ups are queued ("_levels_pending") and shown on the owner's turn
+## (BonusReward.run_pending): evolution first, then the level-up choices.
 
 func _ready() -> void:
 	EventBus.catch_succeeded.connect(_on_catch)
-
-# ── Catch handling ────────────────────────────────────────────────────────────
 
 func _on_catch(player_idx: int, spirit: Dictionary) -> void:
 	var p := GameState.players[player_idx]
 	var existing := _find_owned(p, spirit["name"])
 	if not existing.is_empty() and existing != spirit:
-		# Duplicate — remove the new one (wherever it landed), award a star
+		# Duplicate: remove the new one (wherever it landed), the old one levels up
 		p.team.erase(spirit)
 		p.pc.erase(spirit)
 		await award_star(player_idx, existing)
-	# Fresh catch needs no star handling
 
-# ── Star logic ────────────────────────────────────────────────────────────────
+# ── levels ────────────────────────────────────────────────────────────────────
 
-# A whole star from outside a battle (events, Star Candy).
+static func level_of(spirit: Dictionary) -> int:
+	return clampi(int(floor(float(spirit.get("stars", 0)))), 0, Balance.MAX_LEVEL)
+
+# EXP needed to go from this spirit's level to the next (0 at max level).
+static func exp_needed(spirit: Dictionary) -> int:
+	var lvl := level_of(spirit)
+	return 0 if lvl >= Balance.MAX_LEVEL else int(Balance.LEVEL_BATTLES[lvl])
+
+# One battle fought (win or lose) = 1 EXP.
+func add_battles(player_idx: int, spirit: Dictionary, n: int = 1) -> void:
+	add_exp(player_idx, spirit, n)
+
+func add_exp(player_idx: int, spirit: Dictionary, n: int) -> void:
+	if n <= 0 or level_of(spirit) >= Balance.MAX_LEVEL:
+		return
+	spirit["exp"] = int(spirit.get("exp", 0)) + n
+	while level_of(spirit) < Balance.MAX_LEVEL and int(spirit["exp"]) >= exp_needed(spirit):
+		spirit["exp"] = int(spirit["exp"]) - exp_needed(spirit)
+		_level_up(player_idx, spirit)
+	if level_of(spirit) >= Balance.MAX_LEVEL:
+		spirit["exp"] = 0
+
+# A whole level at once (events, Star Candy, duplicate catches).
 func award_star(player_idx: int, spirit: Dictionary) -> void:
-	await award_stars(player_idx, spirit, 1.0)
+	if level_of(spirit) >= Balance.MAX_LEVEL:
+		return
+	spirit["exp"] = 0
+	_level_up(player_idx, spirit)
 
-# Stars can come in halves (battle results). Each WHOLE star crossed grants
-# the star bonus: +1 to a random battle stat (capped at tier 6) and +10 max
-# HP. Stars also add +1 effective ATK each in the damage formula.
+# Old star rewards (catching, PvP wins, Warden losses) now give bonus EXP:
+# half a star = 1 EXP, a whole star = 2 EXP.
 func award_stars(player_idx: int, spirit: Dictionary, amount: float) -> void:
-	var prev: float = float(spirit.get("stars", 0))
-	if prev >= 3.0 or amount <= 0.0:
-		return  # already maxed
-	var new_val: float = minf(3.0, prev + amount)
-	spirit["stars"] = new_val
-	EventBus.log_entry.emit(player_idx, "%s gained %s star%s (%s)" % [
-		spirit.get("name", "?"),
-		str(amount) if amount != 0.5 else "half a",
-		"s" if amount > 1.0 else "",
-		SpiritsData.star_text(new_val)], "#d3a8ff")
-	var whole_gained: int = int(floor(new_val)) - int(floor(prev))
-	for i in whole_gained:
-		var stat: String = ["atk", "def", "spd"][randi() % 3]
-		spirit[stat] = clampi(int(spirit.get(stat, 1)) + 1, 1, 6)
-		spirit["hp"] = int(spirit.get("hp", 60)) + 10
-		spirit["current_hp"] = mini(int(spirit["hp"]), int(spirit.get("current_hp", 0)) + 10)
-		EventBus.log_entry.emit(player_idx, "%s ★ bonus: +1 %s, +10 HP!" % [
-			spirit.get("name", "?"), stat.to_upper()], "#d3a8ff")
-	EventBus.emit_signal("star_awarded", player_idx, spirit)
-	if new_val >= 3.0:
-		# Hitting 3 stars hands off to the bonus-reward flow (rewards + evolution),
-		# but never mid-battle or on someone else's turn: the spirit is flagged
-		# and the board runs it on the owner's turn (BonusReward.run_pending).
-		spirit["_reward_pending"] = true
-		EventBus.log_entry.emit(player_idx, "%s is ready to grow — its reward comes on %s's turn." % [
-			spirit.get("name", "?"), GameState.players[player_idx].player_name], "#d3a8ff")
+	add_exp(player_idx, spirit, maxi(1, int(round(amount * 2.0))))
 
-# ── Helpers ───────────────────────────────────────────────────────────────────
+func _level_up(player_idx: int, spirit: Dictionary) -> void:
+	spirit["stars"] = level_of(spirit) + 1
+	spirit["_levels_pending"] = int(spirit.get("_levels_pending", 0)) + 1
+	EventBus.log_entry.emit(player_idx, "%s grew to Lv %d!" % [spirit.get("name", "?"), level_of(spirit)], "#d3a8ff")
+	EventBus.emit_signal("star_awarded", player_idx, spirit)
 
 func _find_owned(p: PlayerData, name: String) -> Dictionary:
 	for mon in p.team:

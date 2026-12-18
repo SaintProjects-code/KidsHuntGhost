@@ -144,6 +144,30 @@ static func small_button(text: String, cb: Callable, _font_size: int = 14) -> Bu
 		cb.call())
 	return b
 
+# A blue Pokémon-style EXP row: "Lv 1  [=====    ]  2/5 battles" (MAX at Lv 3).
+static func exp_row(spirit: Dictionary, font := 13, bar_h := 8) -> HBoxContainer:
+	var row := hbox(6)
+	var lvl := SpiritsProgressionSystem.level_of(spirit)
+	var need := SpiritsProgressionSystem.exp_needed(spirit)
+	var lv := label("Lv %d" % lvl, font, Color("ffd24d"))
+	lv.custom_minimum_size.x = font * 2.6
+	row.add_child(lv)
+	var tag := label("EXP", font - 2, Color("8fd0ff"))
+	row.add_child(tag)
+	var bar := ProgressBar.new()
+	bar.show_percentage = false
+	bar.custom_minimum_size = Vector2(90, bar_h)
+	bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	bar.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	bar.add_theme_stylebox_override("background", box(Color(0.05, 0.06, 0.12, 0.95), 3, 1, Color(0.4, 0.5, 0.7, 0.6)))
+	bar.add_theme_stylebox_override("fill", box(Color("3fa9ff"), 3))
+	bar.max_value = maxi(1, need)
+	bar.value = need if need == 0 else int(spirit.get("exp", 0))
+	row.add_child(bar)
+	row.add_child(label("MAX" if need == 0 else "%d/%d battles" % [int(spirit.get("exp", 0)), need], font - 1,
+		Color(1, 1, 1, 0.8)))
+	return row
+
 static func clear(node: Node) -> void:
 	for c in node.get_children():
 		node.remove_child(c)

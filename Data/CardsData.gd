@@ -37,7 +37,7 @@ const CARDS := {
 	"salt_circle":   {"name": "Salt Circle",    "kind": "field", "icon": "🧂", "cost": 10, "weight": 4, "value": 2, "target": "",
 		"desc": "Ignore the next wild spirit or event you land on"},
 	"star_candy":    {"name": "Star Candy",     "kind": "field", "icon": "⭐", "cost": 45, "weight": 2, "value": 7, "target": "spirit",
-		"desc": "Give one spirit a star"},
+		"desc": "Give one spirit a level"},
 	"warp_door":     {"name": "Warp Door",      "kind": "field", "icon": "🚪", "cost": 30, "weight": 3, "value": 5, "target": "city",
 		"desc": "Instead of rolling, step through to any town you've visited"},
 	"sticky_fingers":{"name": "Sticky Fingers", "kind": "field", "icon": "🧤", "cost": 25, "weight": 3, "value": 4, "target": "player",
@@ -103,6 +103,34 @@ const KIND_COLORS := {
 	"field":  Color("3d8b5a"),
 	"tactic": Color("b0473f"),
 }
+
+# Drawn icon per card (Assets/UI/gi, game-icons.net, CC BY 3.0).
+const GI := {
+	"spirit_lantern": "lantern-flame", "grand_lantern": "pumpkin-lantern", "soul_lantern": "magic-lamp",
+	"glow_tonic": "bubbling-flask", "mega_tonic": "potion-ball", "wake_bell": "ringing-bell",
+	"group_hug": "three-friends", "loaded_die": "dice-six-faces-four", "twin_dice": "rolling-dices",
+	"spooky_lure": "wrapped-sweet", "salt_circle": "salt-shaker", "star_candy": "star-formation",
+	"warp_door": "magic-portal", "sticky_fingers": "robber-hand", "lucky_coin": "two-coins",
+	"weather_charm": "sun-cloud", "hex": "cursed-star", "spirit_shield": "shield-reflect",
+	"battle_cry": "shouting", "haste": "running-shoe", "switcheroo": "cycle", "ecto_patch": "bandage-roll",
+	"purify": "sparkles", "boo": "spectre", "fury": "enrage", "soul_siphon": "vortex", "hold_on": "fist",
+	"rally": "rally-the-troops", "mirror_veil": "mirror-mirror", "power_band": "muscle-up",
+	"ghost_cloak": "cloak", "brave_ribbon": "ribbon-medal", "guard_pin": "pin", "moon_berry": "berries-bowl",
+	"lucky_scarf": "clover", "echo_bell": "echo-ripples", "spiky_helm": "viking-helmet",
+	"phoenix_feather": "feather", "war_drum": "drum", "last_trophy": "trophy-cup",
+}
+
+static func icon_tex(key: String) -> Texture2D:
+	return gi(String(GI.get(key, "card-random")))
+
+static func gi(icon: String) -> Texture2D:
+	var path := "res://Assets/UI/gi/%s.svg" % icon
+	return load(path) as Texture2D if ResourceLoader.exists(path) else null
+
+# 1 = common, 2 = uncommon, 3 = rare (from how often the card shows up).
+static func rarity(key: String) -> int:
+	var w := int(card(key).get("weight", 5))
+	return 1 if w >= 6 else (2 if w >= 3 else 3)
 
 static func card(key: String) -> Dictionary:
 	return CARDS.get(key, {"name": key, "kind": "field", "icon": "?", "desc": "", "cost": 0, "weight": 0, "value": 0})

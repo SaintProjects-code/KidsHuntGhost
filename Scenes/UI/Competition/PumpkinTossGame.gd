@@ -1,165 +1,169 @@
 extends CompGame
-## 🎃 Pumpkin Toss — a timing game. A power meter swings up and down; press
-## your ACTION key to throw when it's high. Three throws, the longest total
-## distance wins. ATK = how far a full-power throw flies, SPD = a slower,
-## easier-to-time meter.
+## 🎃 Pumpkin Toss — press when the power meter is full to throw your pumpkin.
+## Each round the shortest throw loses a heart; two hearts each. The meter gets
+## quicker every round. SPD + ATK = a slower, easier meter,
+## DEF = a bigger PERFECT zone at the top, HP = weak throws fall less short.
 
-const THROWS := 3
-const FLIGHT := 0.9          # seconds a pumpkin is in the air
+const FLIGHT := 1.0          # seconds a pumpkin is in the air
+const THROW_TIME := 6.0      # then it's thrown for you
+const RESULT_TIME := 1.6
+const M := 0.46              # world units per metre
+const START_X := -15.0
+
+var _round := 1
+var _state := "throw"        # throw / result
+var _state_t := 0.0
+var _band := 4.5
 
 func _init_game() -> void:
-	record_key = "pumpkin_toss"
-	layout = Layout.COLUMNS
-	how_to = "Press your key when the power meter is HIGH to toss the pumpkin. 3 throws — farthest total wins!"
-	custom_minimum_size = Vector2(640, 440)
+	record_key = "pumpkin_toss_2"
+	action_name = "THROW!"
+	how_to = "Throw when your power meter is FULL!\nThe shortest throw each round loses a heart."
+	_band = minf(19.0 / lanes.size(), 6.0)
 	for lane in lanes:
 		var s: Dictionary = lane["spirit"]
-		lane.merge({
-			"throws": [], "power": 0.0, "dir": 1.0,
-			"speed": 1.9 - int(s.get("spd", 2)) * 0.12,   # meter sweeps per second (lower = easier)
-			"reach": 30.0 + int(s.get("atk", 2)) * 6.0,   # metres at full power
-			"fly_t": -1.0, "fly_d": 0.0,
-			"cpu_aim": randf_range(0.72, 0.97),
-		})
+		lane.merge({"power": 0.0, "dir": 1.0, "meter": 1.2 - (int(s.get("spd", 3)) + int(s.get("atk", 3))) * 0.03,
+			"reach": 58.0, "dist": -1.0, "fly": -1.0, "best": 0.0,
+			"perfect": 0.955 - int(s.get("def", 3)) * 0.008, "floor": 0.19 + int(s.get("hp_stat", 3)) * 0.02,
+			"cpu_wait": 0.0, "cpu_aim": 0.9})
+		lane["hearts"] = 2
+	_new_round()
 
-func _total(lane: Dictionary) -> float:
-	var sum := 0.0
-	for d in lane["throws"]:
-		sum += d
-	return sum
+func _new_round() -> void:
+	_state = "throw"
+	_state_t = 0.0
+	for lane in lanes:
+		lane["dist"] = -1.0
+		lane["fly"] = -1.0
+		lane["power"] = randf() * 0.5
+		lane["dir"] = 1.0
+		lane["cpu_wait"] = randf_range(0.5, 2.2)
+		lane["cpu_aim"] = randf_range(0.78, 1.0)
+
+func score(lane: Dictionary) -> float:
+	return lane["hearts"] * 1000.0 + lane["dist"]
 
 func _tick(delta: float) -> void:
-	for lane in lanes:
-		if lane["fly_t"] >= 0.0:
-			lane["fly_t"] += delta
-			if lane["fly_t"] >= FLIGHT:
-				lane["fly_t"] = -1.0
+	_state_t += delta
+	if _state == "result":
+		if _state_t >= RESULT_TIME:
+			_round += 1
+			_new_round()
+		return
+	var pace := 1.0 + (_round - 1) * 0.12
+	for lane in survivors():
+		if lane["fly"] >= 0.0:
+			var was: float = lane["fly"]
+			lane["fly"] = minf(1.0, was + delta / FLIGHT)
+			if was < 1.0 and lane["fly"] >= 1.0:
+				_land(lane)
 			continue
-		if lane["throws"].size() >= THROWS:
-			continue
-		lane["power"] += lane["dir"] * lane["speed"] * delta
-		if lane["power"] >= 1.0:
-			lane["power"] = 1.0
-			lane["dir"] = -1.0
-		elif lane["power"] <= 0.0:
-			lane["power"] = 0.0
-			lane["dir"] = 1.0
-		if not lane["human"] and lane["dir"] > 0.0 and lane["power"] >= lane["cpu_aim"]:
+		lane["power"] += lane["dir"] * lane["meter"] * pace * delta
+		if lane["power"] >= 1.0 or lane["power"] <= 0.0:
+			lane["power"] = clampf(lane["power"], 0.0, 1.0)
+			lane["dir"] *= -1.0
+		lane["cpu_wait"] -= delta
+		if _state_t > THROW_TIME or (not lane["human"] and lane["cpu_wait"] <= 0.0 and lane["dir"] > 0.0 and lane["power"] >= lane["cpu_aim"]):
 			_throw(lane)
-			lane["cpu_aim"] = randf_range(0.7, 0.97)
-	if lanes.all(func(l): return l["throws"].size() >= THROWS and l["fly_t"] < 0.0):
-		result_value = _total(_lane_by_idx(ranks()[0]))
-		finish()
+	var still := survivors()
+	if still.all(func(l): return l["fly"] >= 1.0):
+		_state = "result"
+		_state_t = 0.0
+		var short: float = still.map(func(l): return l["dist"]).min()
+		for lane in still:
+			if lane["dist"] <= short and (still.size() > 1 or short < 40.0):
+				stage.pop(lane["n3"], "SHORTEST!", Color("ff6a6a"), 4.4, 1.4, 22)
+				lose_heart(lane)
+				break
 
 func _throw(lane: Dictionary) -> void:
-	if lane["throws"].size() >= THROWS or lane["fly_t"] >= 0.0:
+	if _state != "throw" or lane["fly"] >= 0.0:
 		return
-	# the top of the meter is the sweet spot; overshooting doesn't exist, a
-	# low press just flies short
-	var d: float = lane["reach"] * pow(lane["power"], 1.4)
-	lane["throws"].append(d)
-	lane["fly_d"] = d
-	lane["fly_t"] = 0.0
-	lane["power"] = 0.0
-	lane["dir"] = 1.0
-	Sfx.play("whoosh", 0.8 + lane["fly_d"] / 80.0)
+	# the top of the meter is the sweet spot; lower just flies shorter
+	var pw: float = 1.0 if lane["power"] >= lane["perfect"] else lane["power"]
+	lane["dist"] = lane["reach"] * lerpf(lane["floor"], 1.0, pow(pw, 1.4)) + randf() * 0.2
+	if pw >= 1.0:
+		stage.pop(lane["n3"], "PERFECT!", Color("ffd24d"), 4.4, 0.9, 22)
+	lane["best"] = maxf(lane["best"], lane["dist"])
+	lane["fly"] = 0.0
+	result_value = maxf(result_value, lane["dist"])
+	Sfx.play("whoosh", 0.8 + lane["dist"] / 120.0)
 
-func _on_action(lane: Dictionary, action: String) -> void:
-	if action == "action":
-		_throw(lane)
+func _land(lane: Dictionary) -> void:
+	var at := Vector3(START_X + lane["dist"] * M, 0.2, lane["z3"])
+	stage.burst(at, Color("ff8a20"), 12, 5.0)
+	stage.pop(at, "%.1f m" % lane["dist"], Color("ffd24d"), 1.6, 1.8, 22)
+	lane["flag3"].position = Vector3(at.x, 0, at.z)
+	lane["flag3"].visible = true
+	Sfx.play("crash", 1.3, -8.0)
 
-func ranks() -> Array:
-	var sorted := lanes.duplicate()
-	sorted.sort_custom(func(a, b): return _total(a) > _total(b))
-	return sorted.map(func(l): return l["idx"])
+func _on_action(lane: Dictionary, _action: String) -> void:
+	_throw(lane)
 
-func result_text() -> String:
-	var best := _lane_by_idx(ranks()[0])
-	return "🎃 %s tosses %.1f m in total!" % [best["name"], _total(best)]
-
-func _draw_game() -> void:
-	for i in lanes.size():
+# ── 3D ────────────────────────────────────────────────────────────────────────
+# A row each, thrown left to right, with the distance chalked on the field.
+func _build_3d(s) -> void:
+	s.ground(place)
+	var n := lanes.size()
+	var deep := n * _band
+	var mid := 1.6
+	# one clean field: a bold start line, then a soft mark every 20 m
+	s.patch(Vector2(41, deep + 0.4), Color(0.12, 0.2, 0.14, 0.35), Vector3(1, 0, mid), 1)
+	s.patch(Vector2(0.3, deep), Color(1, 1, 1, 0.95), Vector3(START_X, 0, mid), 3)
+	for k in range(1, 4):
+		var x := START_X + k * 20 * M
+		s.patch(Vector2(0.12, deep), Color(1, 1, 1, 0.35), Vector3(x, 0, mid), 3)
+		s.tag(Vector3(x, 0, mid - deep * 0.5 - 0.7), "%d m" % (k * 20), Color.WHITE, 0.0, 16)
+	for i in n:
 		var lane: Dictionary = lanes[i]
-		var r := lane_rect(i)
-		lane_card(lane, r, Color("1d1338"), Color("5a2a12"))
-		var ground_y := r.end.y - 40.0
-		grad_rect(Rect2(r.position.x + 4, ground_y, r.size.x - 8, 36), Color(0.2, 0.12, 0.05), Color(0.08, 0.05, 0.02))
-		# distance markers up the column (the field runs "upward")
-		var top := r.position.y + 70.0
-		var per_m: float = (ground_y - top - 40.0) / 80.0
-		for m in [20, 40, 60, 80]:
-			var y: float = ground_y - 40.0 - m * per_m
-			draw_line(Vector2(r.position.x + 8, y), Vector2(r.end.x - 34, y), Color(1, 1, 1, 0.1), 1.0)
-			text(Vector2(r.position.x + 10, y - 3), "%dm" % m, 11, Color(1, 1, 1, 0.45), -1, 0)
-		var cx := r.get_center().x - 12.0
-		var me := Vector2(cx, ground_y - 22)
-		shadow(Vector2(cx, ground_y + 4), 22, 6)
-		draw_spirit(lane, me, 20.0)
-		# landed pumpkins
-		for d in lane["throws"]:
-			if lane["fly_t"] >= 0.0 and d == lane["throws"].back():
-				continue
-			draw_circle(Vector2(cx + 18, ground_y - 40.0 - d * per_m), 6, Color(0.95, 0.5, 0.1, 0.8))
-		# the pumpkin in flight: rises then drops onto its mark
-		if lane["fly_t"] >= 0.0:
-			var f: float = lane["fly_t"] / FLIGHT
-			var land_y: float = ground_y - 40.0 - lane["fly_d"] * per_m
-			var y: float = lerpf(me.y, land_y, f) - sin(f * PI) * 40.0
-			glow(Vector2(cx + 18 * f, y), 12, Color(1, 0.6, 0.2, 0.6), 4)
-			draw_circle(Vector2(cx + 18 * f, y), 9, Color(0.95, 0.5, 0.1))
-		# power meter on the right
-		var bar := Rect2(r.end.x - 26, r.position.y + 64, 16, r.size.y - 110)
-		rrect(bar, Color(0, 0, 0, 0.55), 8, 1, Color(1, 1, 1, 0.18))
-		var h: float = (bar.size.y - 4) * lane["power"]
-		if h > 0.0:
-			rrect(Rect2(bar.position.x + 2, bar.end.y - 2 - h, bar.size.x - 4, h), Color("4dd0ff").lerp(Color("ffd24d"), lane["power"]), 6)
-		var status := "%d/%d  %.1fm" % [lane["throws"].size(), THROWS, _total(lane)]
-		nameplate(lane, r.position + Vector2(8, 30), status)
+		var z: float = s.lane_x(i, n, _band) + mid
+		lane["z3"] = z
+		lane["area"] = Rect2(-24, z - _band * 0.5, 48, _band)
+		# just a thin colour line down the edge of each row
+		s.patch(Vector2(40, 0.12), Color(Color(lane["color"]).lightened(0.3), 0.6), Vector3(1, 0, z + _band * 0.5 - 0.1), 2)
+		s.patch(Vector2(1.2, _band - 0.4), Color(lane["color"], 0.45), Vector3(START_X - 1.6, 0, z), 2)
+		var sz := clampf(_band / 8.0, 0.4, 0.62)
+		add_spirit(s, lane, Vector3(START_X - 1.6, 0, z + _band * 0.22), sz, true, 4.5 * sz, 14)
+		lane["pk3"] = _pumpkin(s, clampf(_band / 5.5, 0.65, 1.0))
+		var flag := Node3D.new()
+		s.world.add_child(flag)
+		s.box(Vector3(0.14, 2.2, 0.14), Color.WHITE, Vector3(0, 1.1, 0), true, flag)
+		s.box(Vector3(1.1, 0.7, 0.08), lane["color"], Vector3(0.6, 1.85, 0), true, flag)
+		for k in 5:
+			s.ball(0.28, Color("ff8a20") if k % 2 else Color("ffb03a"), Vector3(randf_range(-0.8, 0.8), 0.15, randf_range(-0.5, 0.5)), true, flag)
+		flag.visible = false
+		lane["flag3"] = flag
 
-# ── 3D (3D maps) ──────────────────────────────────────────────────────────────
-# Lanes run down a long field (1 m = 0.5 units). A power meter stands by each
-# spirit; the pumpkin arcs out, and a flag in the player's colour marks every
-# landing (they stay).
-const M3 := 0.5
+func _pumpkin(s, size: float) -> Node3D:
+	var n := Node3D.new()
+	n.scale = Vector3.ONE * size
+	s.world.add_child(n)
+	var p: MeshInstance3D = s.ball(0.8, Color("ff8a20"), Vector3.ZERO, false, n)
+	p.scale.y = 0.85
+	for a in 4:
+		var rib: MeshInstance3D = s.ball(0.5, Color("f2701a"), Vector3(cos(a * TAU / 4) * 0.38, 0, sin(a * TAU / 4) * 0.38), false, n)
+		rib.scale.y = 1.3
+	s.box(Vector3(0.2, 0.45, 0.2), Color("3f7a2a"), Vector3(0, 0.85, 0), false, n)
+	return n
 
-func _build_3d(v) -> void:
-	var gap := 4.2
-	v.sky(Color("6a9ad8"), 0.85)
-	v.aim(Vector3(0, 13 + lanes.size(), 20 + lanes.size() * 1.5), Vector3(0, 0, -12))
-	v.box(Vector3(lanes.size() * gap + 4, 0.2, 80), Color("5a9a4a"), Vector3(0, -0.1, -30))
-	for z in range(-5, -70, -5):
-		v.box(Vector3(lanes.size() * gap + 4, 0.03, 0.14), Color.WHITE, Vector3(0, 0.01, z), true)
-		v.tag(Vector3(-(lanes.size() * gap + 4) / 2 - 0.4, 0, z), "%dm" % int(-z / M3), Color(1, 1, 1, 0.8), 0.2, 12)
-	for i in lanes.size():
-		var lane: Dictionary = lanes[i]
-		var x: float = v.lane_x(i, lanes.size(), gap)
-		lane["x3"] = x
-		lane["n3"] = v.spirit(lane["tex"], lane["color"], Vector3(x, 0, 2), 0.03)
-		v.box(Vector3(0.4, 3, 0.08), Color("222222"), Vector3(x + 1.2, 1.5, 1.9), true)
-		lane["bar3"] = v.box(Vector3(0.3, 1, 0.1), Color("ffd24d"), Vector3(x + 1.2, 0, 1.95), true)
-		lane["pk3"] = v.ball(0.42, Color("ff8a20"), Vector3(x, 1.2, 1.6))
-		lane["flags3"] = 0
-		var l := lane
-		v.tag(lane["n3"], func(): return "%s %s  %dm" % [l["name"], key_hint(l), int(_total(l))], lane["color"].lightened(0.25), 2.2, 14)
-
-func _update_3d(v, _delta: float) -> void:
+func _update_3d(s, delta: float) -> void:
 	for lane in lanes:
-		var x: float = lane["x3"]
-		lane["bar3"].scale.y = maxf(0.01, lane["power"] * 3.0)
-		lane["bar3"].position.y = lane["power"] * 1.5
-		var pk: MeshInstance3D = lane["pk3"]
-		if lane["fly_t"] >= 0.0:
-			var u: float = lane["fly_t"] / FLIGHT
-			pk.position = Vector3(x, 1.2 + sin(u * PI) * (2.0 + lane["fly_d"] * 0.12), 1.6 - lane["fly_d"] * M3 * u)
-			pk.rotation.x += 0.3
+		var pk: Node3D = lane["pk3"]
+		var f: float = lane["fly"]
+		pk.visible = alive(lane) and f < 1.0
+		if f >= 0.0:
+			pk.position = Vector3(START_X + lane["dist"] * M * f, 1.0 + sin(f * PI) * 5.0, lane["z3"])
+			pk.rotation.z -= delta * 9.0
 		else:
-			pk.position = Vector3(x, 1.2, 1.6)
-		# a landed throw leaves its flag (it stays)
-		var landed: int = lane["throws"].size() - (1 if lane["fly_t"] >= 0.0 else 0)
-		while lane["flags3"] < landed:
-			var d: float = lane["throws"][lane["flags3"]]
-			var at := Vector3(x, 0.7, 1.6 - d * M3)
-			v.box(Vector3(0.08, 1.4, 0.08), lane["color"], at, true)
-			v.box(Vector3(0.5, 0.3, 0.04), lane["color"], at + Vector3(0.25, 0.55, 0), true)
-			v.pop(at, "%dm" % int(d), Color("ffd24d"), 1.4)
-			lane["flags3"] += 1
+			pk.position = Vector3(START_X + 0.5, 1.1 + lane["power"] * 0.4, lane["z3"] + _band * 0.1)
+			pk.rotation.z = 0.0
+			lane["flag3"].visible = false
+		s.set_height(lane["n3"], sin(clampf(f * 4.0, 0.0, 1.0) * PI) * 1.2 if f >= 0.0 else 0.0)
+
+func _draw_hud(c: Control) -> void:
+	for lane in survivors():
+		if _state == "throw" and lane["fly"] < 0.0:
+			var p: Vector2 = stage.screen(Vector3(START_X + 5.0, 0, lane["z3"]))
+			var f: float = lane["power"]
+			stage.meter(c, p - Vector2(0, 8), 130, 16, f, Color("35c8ff").lerp(Color("ffd24d"), f) if f < 0.85 else Color("3ddc62"))
+	_plate("Round %d" % _round, Vector2(size.x * 0.5, size.y - 22), 17, Color.WHITE, Color("ff8a20"))

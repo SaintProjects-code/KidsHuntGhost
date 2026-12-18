@@ -200,6 +200,9 @@ func surface_height(world: Vector2) -> float:
 			return DISC_TOP
 	return maxf(_height(Vector2i((at - _origin).floor())), PATH_H)
 
+func is_paved(world: Vector2) -> bool:
+	return _kind.get(Vector2i((world / TILE_PX - _origin).floor()), &"") in [&"street", &"plaza"]
+
 ## Returns a Node3D holding the whole static board. Options (from the map's
 ## GameData entry): "villages" = towns that keep their houses (default: all);
 ## every other town is rebuilt as a city. "avenues" = {town: tiles} of paved

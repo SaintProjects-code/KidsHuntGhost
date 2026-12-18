@@ -54,6 +54,18 @@ button.off.picked { opacity: 0.8; }
 .cards span { background: var(--panel); border-radius: 8px; padding: 4px 8px; font-size: 13px; color: var(--muted); }
 .pad { flex: 1; display: grid; grid-template-columns: 1fr 1fr 1fr; grid-template-rows: 1.3fr 1fr; gap: 10px; min-height: 60vh; }
 .pad button { font-size: 26px; font-weight: 700; }
-.pad .action { grid-column: 1 / -1; background: #6b4a00; border-color: var(--gold); font-size: 34px; }
+.pad.n1 { grid-template: 1fr / 1fr; } .pad.n2 { grid-template: 1fr / 1fr 1fr; } .pad.n3 { grid-template: 1fr / 1fr 1fr 1fr; }
+.pad.n1 .action { font-size: 56px; } .pad.n2 button, .pad.n3 button { font-size: 52px; }
+.pad:not(.dpad) .action { grid-column: 1 / -1; background: #6b4a00; border-color: var(--gold); font-size: 34px; }
+/* four ways (the maze): up, left, down, right laid out as a cross */
+.pad.dpad { grid-template: repeat(3, 1fr) / repeat(3, 1fr); flex: none; min-height: 0; height: min(96vw, 66vh); margin: auto 0; }
+.pad.dpad button { font-size: 44px; }
+.pad.dpad :nth-child(1) { grid-area: 1 / 2; }
+.pad.dpad :nth-child(2) { grid-area: 2 / 1; }
+.pad.dpad :nth-child(3) { grid-area: 3 / 2; }
+.pad.dpad :nth-child(4) { grid-area: 2 / 3; }
+/* …with a big attack button underneath */
+.pad.dpad:has(.attack) { grid-template-rows: repeat(3, 1fr) 1.1fr; height: min(124vw, 74vh); }
+.pad.dpad .attack { grid-area: 4 / 1 / 5 / 4; background: #7a1f2c; border-color: var(--gold); font-size: 30px; }
 .pad button.down { filter: brightness(1.5); transform: scale(0.97); }
 #status { text-align: center; color: var(--muted); font-size: 13px; min-height: 1.2em; }
