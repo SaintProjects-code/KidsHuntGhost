@@ -4,7 +4,9 @@ extends Node
 ##   • this computer's IP → start_local(ip): the game runs its own little phone
 ##     server (LocalServer); phones on the same network open http://ip:port
 ##   • a website / ws(s):// address → start(url): an online relay server
-##     (server/server.js), for playing over the internet
+##     (server/server.js, or the SaintsPro site), for playing over the internet
+##   • in a BROWSER build (OS "web") there's no built-in server — the game
+##     always hosts through the website it was loaded from (web_relay_url())
 ##
 ## Each phone is tied to one player (PlayerData.remote_id). Several times a
 ## second the host builds every phone's VIEW and sends it when it changed:
@@ -99,9 +101,16 @@ func status_text() -> String:
 #   anything else → an online relay (bare domains get wss://<domain>/ws)
 func connect_to(address: String) -> void:
 	var a := address.strip_edges().trim_suffix("/")
+	if is_web() and (a == "" or a == web_origin()):
+		start(web_relay_url())
+		return
 	var mine := LocalServer.lan_ips()
 	var host := a.trim_prefix("http://").get_slice("/", 0).get_slice(":", 0)
 	if a == "" or host in ["localhost", "127.0.0.1"] or mine.has(host):
+		if is_web():
+			# a browser can't run a server — localhost here means the site's own relay
+			start(web_relay_url())
+			return
 		start_local(host if mine.has(host) else "")
 		return
 	if host.is_valid_ip_address() and not a.begins_with("ws"):
@@ -119,9 +128,28 @@ func connect_to(address: String) -> void:
 		a += "/ws"
 	start(a)
 
+# Running as a web export (in a browser)?
+static func is_web() -> bool:
+	return OS.has_feature("web")
+
+# The page's origin, e.g. "https://saintspro.com" ("" outside a browser).
+static func web_origin() -> String:
+	if not is_web():
+		return ""
+	var o = JavaScriptBridge.eval("window.location.origin", true)
+	return String(o) if o != null else ""
+
+# The relay websocket of the site serving this web build (same origin, /ws).
+static func web_relay_url() -> String:
+	var o := web_origin()
+	return o.replace("https://", "wss://").replace("http://", "ws://") + "/ws"
+
 # Host on this computer: the game serves the phone page itself.
 func start_local(ip := "") -> void:
 	stop()
+	if is_web():
+		start(web_relay_url())
+		return
 	_local_ip = ip
 	_local = LocalServer.new(_on_server)
 	if not _local.start():
@@ -163,7 +191,8 @@ func phone_url() -> String:
 			return "http://%s:%d" % [_local_ip, _local.http_port]
 		var urls := LocalServer.lan_urls(_local.http_port)
 		return urls[0] if not urls.is_empty() else "(no network found)"
-	var u := url.replace("wss://", "https://").replace("ws://", "http://").trim_suffix("/ws")
+	# online relays (server/server.js and the SaintsPro site) serve the phone page at /play
+	var u := url.replace("wss://", "https://").replace("ws://", "http://").trim_suffix("/ws") + "/play"
 	# a relay on this computer: phones can't open "localhost", give them our LAN address
 	for host in ["localhost", "127.0.0.1"]:
 		if u.contains("//" + host):

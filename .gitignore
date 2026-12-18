@@ -2,3 +2,6 @@
 .godot/
 server/node_modules/
 __pycache__/
+
+# web export output
+build/

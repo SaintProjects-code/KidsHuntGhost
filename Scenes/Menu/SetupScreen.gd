@@ -629,10 +629,12 @@ func _build_phones_window() -> void:
 	col.add_child(row)
 	var ip_label := UIKit.label("Server IP:", 16)
 	ip_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	if Remote.is_web():
+		ip_label.text = "Server:"
 	row.add_child(ip_label)
 	_url_field = LineEdit.new()
-	var ips := LocalServer.lan_ips()
-	_url_field.text = ips[0] if not ips.is_empty() else ""
+	var ips := [] if Remote.is_web() else LocalServer.lan_ips()
+	_url_field.text = Remote.web_origin() if Remote.is_web() else (ips[0] if not ips.is_empty() else "")
 	_url_field.placeholder_text = "this computer's IP, e.g. 192.168.1.20"
 	_url_field.custom_minimum_size = Vector2(0, 40)
 	_url_field.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -649,7 +651,7 @@ func _build_phones_window() -> void:
 	UIKit.style_button(stop, "secondary", "m")
 	stop.pressed.connect(func(): Remote.stop())
 	row.add_child(stop)
-	var ip_hint := UIKit.wrap_label("This computer: %s" % ("  ·  ".join(ips) if not ips.is_empty() else "no network found — connect to Wi-Fi or a hotspot"), 13, 600)
+	var ip_hint := UIKit.wrap_label("Playing in the browser: phones join through this website." if Remote.is_web() 		else "This computer: %s" % ("  ·  ".join(ips) if not ips.is_empty() else "no network found — connect to Wi-Fi or a hotspot"), 13, 600)
 	ip_hint.modulate = Color(1, 1, 1, 0.7)
 	col.add_child(ip_hint)
 	# 2. the room: code, the address phones open, who joined

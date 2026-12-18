@@ -11,7 +11,7 @@
 //   host  → {t:"send", id, data}          → phone ← {t:"msg", data}
 //   phone → {t:"msg", data}               → host  ← {t:"msg", id, data}
 //
-// It also serves the phone page (public/) at /, and — if you export the game
+// It also serves the phone page (public/) at / and /play/, and — if you export the game
 // for the web into ./game — the game itself at /game/.
 //
 // Run: npm install && npm start   (PORT env var, default 8080)
@@ -66,7 +66,12 @@ const server = http.createServer((req, res) => {
     serveFile(res, GAME, rel, { "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Embedder-Policy": "require-corp" });
     return;
   }
-  serveFile(res, PUBLIC, url === "/" ? "index.html" : url, { "Cache-Control": "no-cache" });
+  if (url === "/play") {
+    res.writeHead(301, { Location: "/play/" }).end();
+    return;
+  }
+  const rel = url.startsWith("/play/") ? url.slice("/play".length) : url;
+  serveFile(res, PUBLIC, rel === "/" ? "index.html" : rel, { "Cache-Control": "no-cache" });
 });
 
 // ─── rooms ──────────────────────────────────────────────────────────────────
