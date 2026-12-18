@@ -1,7 +1,7 @@
 extends Node
 ## Autoloaded. LEVELS (stored in "stars", 0-3, so battle code keeps working):
 ## every battle a spirit fights in gives 1 EXP ("exp"); Balance.LEVEL_BATTLES
-## says how many it takes to reach Lv 1, 2 and 3. Events, Star Candy and
+## says how many it takes to go Lv 1 → 2 → 3 → 4 (every spirit starts at Lv 1). Events, Star Candy and
 ## duplicate catches give a whole level; catching and PvP wins give bonus EXP.
 ## Level-ups are queued ("_levels_pending") and shown on the owner's turn
 ## (BonusReward.run_pending): evolution first, then the level-up choices.
@@ -57,7 +57,7 @@ func award_stars(player_idx: int, spirit: Dictionary, amount: float) -> void:
 func _level_up(player_idx: int, spirit: Dictionary) -> void:
 	spirit["stars"] = level_of(spirit) + 1
 	spirit["_levels_pending"] = int(spirit.get("_levels_pending", 0)) + 1
-	EventBus.log_entry.emit(player_idx, "%s grew to Lv %d!" % [spirit.get("name", "?"), level_of(spirit)], "#d3a8ff")
+	EventBus.log_entry.emit(player_idx, "%s grew to Lv %d!" % [spirit.get("name", "?"), level_of(spirit) + 1], "#d3a8ff")
 	EventBus.emit_signal("star_awarded", player_idx, spirit)
 
 func _find_owned(p: PlayerData, name: String) -> Dictionary:

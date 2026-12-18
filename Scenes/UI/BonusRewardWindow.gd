@@ -64,7 +64,7 @@ func _build(spirit: Dictionary, lvl: int) -> VBoxContainer:
 		c.queue_free()
 	panel = null
 	var vb := _init_window(380)
-	vb.add_child(_title_label("⬆  Lv %d Reward  ⬆" % lvl, 26))
+	vb.add_child(_title_label("⬆  Lv %d Reward  ⬆" % (lvl + 1), 26))
 	var spr := TextureRect.new()
 	spr.texture = SpiritsData.sprite_tex(String(spirit.get("name", "")), "front")
 	spr.custom_minimum_size = Vector2(72, 72)

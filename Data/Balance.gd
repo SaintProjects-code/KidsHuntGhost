@@ -35,7 +35,7 @@ const CATCH_FAIL_PENALTY := 1           # target rises after a miss
 const CATCH_THROWS := 2                 # tries per ghost, then it flees
 const START_LANTERNS := 2               # Spirit Lanterns dealt to every player
 # Catching levels your lead up: ½ star (a full star for stage 2+ ghosts).
-# Levels: battles a spirit must fight to reach Lv 1, Lv 2 and Lv 3 (each
+# Levels: spirits start at Lv 1; battles needed at Lv 1, Lv 2 and Lv 3 to go up (each
 # counted from the level before). Stars now mean levels (0-3) everywhere.
 const LEVEL_BATTLES := [3, 5, 7]
 const MAX_LEVEL := 3

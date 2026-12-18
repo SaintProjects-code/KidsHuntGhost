@@ -24,8 +24,8 @@ func _ready() -> void:
 	var ivy: PlayerData = GameState.players[0]
 	if "noevo=1" in OS.get_cmdline_user_args():
 		ivy.team[0] = SpiritsData.get_spirit("Mossmonarch")   # a final form
-	# Mossprig: Lv 1, 4 of 5 battles. Cinderwisp: Lv 0, 2/3. Zapkin: Lv 2, 3/7. Fossilwing: Lv 3 (max).
-	ivy.team[0]["stars"] = 1; ivy.team[0]["exp"] = 4
+	# Mossprig: Lv 1, 2 of 3 battles. Cinderwisp: Lv 1, 2/3. Zapkin: Lv 3, 3/7. Fossilwing: Lv 4 (max).
+	ivy.team[0]["stars"] = 0; ivy.team[0]["exp"] = 2
 	ivy.team[1]["exp"] = 2
 	ivy.team[2]["stars"] = 2; ivy.team[2]["exp"] = 3
 	ivy.team[3]["stars"] = 3
@@ -42,13 +42,15 @@ func _ready() -> void:
 			hud._stats_menu.show_spirit(ivy.team[0])
 			UIManager.open_overlay(hud._stats_menu)
 		"", "evo", "lvl", "choice":
-			SpiritsProgressionSystem.add_battles(0, ivy.team[0])   # the 5th battle → Lv 2
+			SpiritsProgressionSystem.add_battles(0, ivy.team[0])   # the 3rd battle → Lv 2
 			BonusReward.run_pending(0)
-	var when := {"team": 1.5, "stats": 1.5, "evo": 2.0, "lvl": 14.0, "choice": 19.0}
+	var when := {"team": 1.5, "stats": 1.5, "evo": 2.0, "lvl": 3.0, "choice": 8.0}
 	if shot == "":
 		return
 	if shot == "evo":
-		await _wait(1.2)
+		await _wait(6.0)
+		BonusReward._win.chose_ability.emit("")   # pick "keep" in the choice
+		await _wait(1.5)
 		_save("evo_a")
 		await _wait(2.4)
 		_save("evo_b")

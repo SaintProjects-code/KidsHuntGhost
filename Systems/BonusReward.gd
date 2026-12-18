@@ -54,21 +54,12 @@ func run_pending(player_idx: int) -> void:
 				break
 	_running = false
 
-# One level gained, on the owner's turn: evolve first (a stage 1 spirit evolves
-# at Lv 2, a stage 2 at Lv 3), then the GBA-style level-up box (+10 HP and +1
-# to a random stat), then the level's choice. Returns the (maybe new) spirit.
+# One level gained, on the owner's turn: the GBA-style level-up box (+10 HP and
+# +1 to a random stat), then the level's choice, then the evolution (a stage 1
+# spirit evolves reaching Lv 2, a stage 2 reaching Lv 3). Returns the (maybe new) spirit.
 func _level_one(player_idx: int, spirit: Dictionary, lvl: int) -> Dictionary:
 	var quick: bool = GameState.players[player_idx].is_cpu
 	var cur := spirit
-	if String(spirit.get("evolution", "")) != "" and lvl == int(spirit.get("stage", 1)) + 1:
-		var old_name := String(spirit.get("name", ""))
-		var evolved := _evolve(player_idx, spirit)
-		if not evolved.is_empty():
-			cur = evolved
-			await _scene.play_evolution(old_name, String(cur.get("name", "")), quick)
-	elif String(spirit.get("evolution", "")) == "" and lvl == 2:
-		# no evolution: the same flashy moment at Lv 2, but it stays the same spirit
-		await _scene.play_evolution(String(spirit.get("name", "")), String(spirit.get("name", "")), quick)
 	var before := {}
 	for k in ["hp", "atk", "def", "spd"]:
 		before[k] = int(cur.get(k, 0))
@@ -79,6 +70,17 @@ func _level_one(player_idx: int, spirit: Dictionary, lvl: int) -> Dictionary:
 	await _scene.play_level_up(cur, lvl, before, quick)
 	_win.remote_owner = player_idx
 	await _grant_one(player_idx, cur, lvl)
+	# then the evolution: a basic evolves reaching Lv 2, a middle form reaching
+	# Lv 3; a spirit with no evolution still gets the same flashy moment at
+	# Lv 2 and stays itself. (lvl = level-ups earned; shown level = lvl + 1)
+	if String(cur.get("evolution", "")) != "" and lvl == int(cur.get("stage", 1)):
+		var old_name := String(cur.get("name", ""))
+		var evolved := _evolve(player_idx, cur)
+		if not evolved.is_empty():
+			await _scene.play_evolution(old_name, String(evolved.get("name", "")), quick)
+			cur = evolved
+	elif String(cur.get("evolution", "")) == "" and lvl == 1:
+		await _scene.play_evolution(String(cur.get("name", "")), String(cur.get("name", "")), quick)
 	return cur
 
 # Full flow for one spirit that just hit 3 stars. Awaits any human input.

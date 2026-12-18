@@ -532,9 +532,10 @@ func is_legendary(spirit_name: String) -> bool:
 func random_legendary() -> Dictionary:
 	return get_spirit(LEGENDARY_NAMES[randi() % LEGENDARY_NAMES.size()])
 
-# A spirit's level ("stars" now holds the level, 0-3): "Lv 2".
+# A spirit's level as players see it: every spirit starts at Lv 1 ("stars"
+# holds the level-ups earned, 0-3, so it shows Lv 1-4).
 func star_text(stars: float) -> String:
-	return "Lv %d" % clampi(int(floor(stars)), 0, Balance.MAX_LEVEL)
+	return "Lv %d" % (clampi(int(floor(stars)), 0, Balance.MAX_LEVEL) + 1)
 
 func sprite_for(spirit_name: String) -> Texture2D:
 	if SPIRITS.has(spirit_name):

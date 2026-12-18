@@ -249,6 +249,6 @@ func play_level_up(spirit: Dictionary, lvl: int, before: Dictionary, quick: bool
 	hop.tween_property(_old, "position:y", _old.position.y - 18, 0.15)
 	hop.tween_property(_old, "position:y", _old.position.y, 0.2).set_trans(Tween.TRANS_BOUNCE)
 	Sfx.play("whoosh")
-	_text.text = "%s grew to Lv %d!" % [spirit.get("name", "?"), lvl]
+	_text.text = "%s grew to Lv %d!" % [spirit.get("name", "?"), lvl + 1]
 	await _hold(1.6 if quick else 4.0)
 	hide()

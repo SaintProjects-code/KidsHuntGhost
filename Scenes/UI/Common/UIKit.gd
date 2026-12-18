@@ -144,12 +144,12 @@ static func small_button(text: String, cb: Callable, _font_size: int = 14) -> Bu
 		cb.call())
 	return b
 
-# A blue Pokémon-style EXP row: "Lv 1  [=====    ]  2/5 battles" (MAX at Lv 3).
+# A blue Pokémon-style EXP row: "Lv 1  [=====    ]  2/3 battles" (MAX at Lv 4).
 static func exp_row(spirit: Dictionary, font := 13, bar_h := 8) -> HBoxContainer:
 	var row := hbox(6)
 	var lvl := SpiritsProgressionSystem.level_of(spirit)
 	var need := SpiritsProgressionSystem.exp_needed(spirit)
-	var lv := label("Lv %d" % lvl, font, Color("ffd24d"))
+	var lv := label("Lv %d" % (lvl + 1), font, Color("ffd24d"))
 	lv.custom_minimum_size.x = font * 2.6
 	row.add_child(lv)
 	var tag := label("EXP", font - 2, Color("8fd0ff"))
